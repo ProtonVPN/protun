@@ -113,6 +113,19 @@ impl From<IpAddress> for String {
     }
 }
 
+impl From<IpAddr> for IpAddress {
+    fn from(value: IpAddr) -> Self {
+        Self(value)
+    }
+}
+
+impl From<IpAddress> for IpAddr {
+    fn from(value: IpAddress) -> Self {
+        value.0
+    }
+}
+
+
 impl Event {
     pub(crate) fn from_tunnel_stats(value: TunnelStats, mono_timestamp_ms: i64) -> Self {
         Event::ConnectionStats {

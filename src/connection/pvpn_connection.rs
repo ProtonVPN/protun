@@ -19,7 +19,7 @@ use std::{io, net::SocketAddr, sync::{Arc, mpsc}, thread::{self, JoinHandle}};
 use std::cmp::min;
 use std::io::ErrorKind;
 use std::time::Duration;
-use pvpnclient::{Action, ActionKind, Settings, StreamId, TunnelInfo};
+use pvpnclient::{Action, ActionKind, LocalServiceFromNativeSide, LocalServiceKind, LocalServiceToNativeSide, Settings, StreamId, TunnelInfo};
 use pvpnclient::action::OpenStream;
 use pvpnclient::peer::Peer;
 use pvpnclient::vpn::{VpnProtocol, VpnStreamKind};
@@ -82,6 +82,13 @@ pub(crate) enum PvpnMessage {
     StopPacketCapture,
     RequestStats,
     Update(ConfigUpdate),
+    DecideIngressAllowed {
+        service: LocalServiceKind,
+        peer_ip: IpAddress,
+        peer_port: u16,
+        allowed: bool,
+    },
+    SetSocksDnsServer(IpAddress, u16),
     #[cfg(feature = "local-agent")]
     ProvideApiForkSelector(ForkSelectorInfo),
     #[cfg(feature = "local-agent")]
@@ -308,6 +315,23 @@ impl PvpnConnection {
                         self.update_tun(tun_info);
                     }
                 }
+                PvpnMessage::DecideIngressAllowed {
+                    service,
+                    peer_ip,
+                    peer_port,
+                    allowed,
+                } => {
+                    self.client.push_local_service(
+                        LocalServiceFromNativeSide::ClientAuthorizationReply {
+                            service,
+                            client: (peer_ip.0, peer_port).into(),
+                            allowed,
+                        },
+                    );                    
+                },
+                PvpnMessage::SetSocksDnsServer(dns_server_address, dns_server_port) => {
+                    self.client.push_local_service(LocalServiceFromNativeSide::SetSocksDnsServer((dns_server_address, dns_server_port).into()))
+                }
                 #[cfg(feature = "local-agent")]
                 PvpnMessage::ProvideApiForkSelector(info) => {
                     self.client.push_local_agent(
@@ -394,6 +418,21 @@ impl PvpnConnection {
                 }
             }
         }
+
+        while let Some(msg) = self.client.pull_local_service() {
+            let ev = match msg {
+                LocalServiceToNativeSide::ClientAuthorizationRequest { service, client } => {
+                    Event::LocalServiceAuthorizationRequested {
+                        service: service.into(),
+                        peer_ip: client.ip().into(),
+                        peer_port: client.port()
+                    }
+                }
+            };
+
+            self.emit_event(ev);
+        }
+
         #[cfg(feature = "local-agent")]
         // Don't pull local agent if not in local-agent mode.
         if let Some(_) = &mut self.local_agent_handler {

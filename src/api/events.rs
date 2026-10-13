@@ -16,7 +16,9 @@
 // along with ProtonVPN.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::time::Duration;
-use crate::api::connection::PcapFileInfo;
+use pvpnclient::LocalServiceKind;
+
+use crate::api::connection::{IpAddress, PcapFileInfo};
 
 /// Connection events emitted by the library and delivered via [crate::api::connection::EventCallback]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -35,6 +37,16 @@ pub enum Event {
     PacketCaptureStarted { info: PcapFileInfo },
     PacketCaptureStopped { reason: CaptureStopReason },
 
+    /// A restricted local service (e.g. SSO proxy) received an incoming connection from [`peer_ip`]:[`peer_port`].
+    /// 
+    /// This message asks the native side to verify that the peer is indeed allowed to use the service. This can be
+    /// achieved by e.g. finding which process the peer socket belongs to, and verifying that it's part of a whitelisted
+    /// list of processes.
+    /// 
+    /// If libpvpnclient does not receive a reply from the native side, the connection will automatically be denied after
+    /// a 1 second timeout.  
+    LocalServiceAuthorizationRequested { service: PvpnClientLocalServiceKind, peer_ip: IpAddress, peer_port: u16 },
+
     #[cfg(feature = "local-agent")]
     LocalAgentStats {
         bytes_received: Option<u64>,
@@ -48,6 +60,29 @@ pub enum Event {
 
     #[cfg(feature = "local-agent")]
     LocalAgentError { error: ErrorEvent },
+}
+
+
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Debug)]
+pub enum PvpnClientLocalServiceKind {
+    OutOfTunnelProxy
+}
+
+impl From<LocalServiceKind> for PvpnClientLocalServiceKind {
+    fn from(value: LocalServiceKind) -> PvpnClientLocalServiceKind {
+        match value {
+            LocalServiceKind::SSOProxy => PvpnClientLocalServiceKind::OutOfTunnelProxy,
+        }
+    }
+}
+
+impl From<PvpnClientLocalServiceKind> for LocalServiceKind {
+    fn from(value: PvpnClientLocalServiceKind) -> LocalServiceKind {
+        match value {
+            PvpnClientLocalServiceKind::OutOfTunnelProxy => LocalServiceKind::SSOProxy,
+        }
+    }
 }
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]

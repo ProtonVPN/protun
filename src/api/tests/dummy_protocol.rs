@@ -17,6 +17,7 @@
 
 use std::{collections::VecDeque, net::SocketAddr, num::NonZero, sync::{Arc, Mutex}, time::Duration};
 use std::collections::HashMap;
+use log::debug;
 use pvpnclient::{Action, ActionKind, Deadline, Settings, StreamId, TunnelInfo};
 #[cfg(feature = "local-agent")]
 use pvpnclient::{LocalAgentAction, LocalAgentMessage};
@@ -444,6 +445,14 @@ impl PvpnClient for DummyPvpnClient {
             _ => {}
         }
         self.local_agent_script.inner.lock().unwrap().actions.push(action);
+    }
+
+    fn push_local_service(&mut self, action: pvpnclient::LocalServiceFromNativeSide) {
+        debug!("Got action to push = {action:?}")
+    }
+
+    fn pull_local_service(&mut self) -> Option<pvpnclient::LocalServiceToNativeSide> {
+        None
     }
 }
 

@@ -20,7 +20,7 @@ use std::io;
 use std::io::ErrorKind;
 use pvpnclient::os_interface::time::{Instant, InstantFactory, SystemTime, SystemTimeFactory};
 use pvpnclient::vpn::{WireguardPrivateKey};
-use pvpnclient::{Deadline, Settings, TunnelInfo};
+use pvpnclient::{Deadline, LocalServiceFromNativeSide, LocalServiceToNativeSide, Settings, TunnelInfo};
 use pvpnclient::Client;
 use pvpnclient::{Action, PvpnReturn, StreamId, Task};
 use pvpnclient::id::CaptureId;
@@ -54,6 +54,8 @@ pub trait PvpnClient {
     fn monotonic_now(&self) -> Instant;
     fn set_packet_capture_enabled(&mut self, enabled: bool) -> CaptureId;
     fn set_settings(&mut self, settings: Settings);
+    fn push_local_service(&mut self, action: LocalServiceFromNativeSide);
+    fn pull_local_service(&mut self) -> Option<LocalServiceToNativeSide>;
 
     #[cfg(feature = "local-agent")]
     fn pull_local_agent(&mut self) -> Option<LocalAgentMessage>;
@@ -251,5 +253,14 @@ impl <'a> PvpnClient for PvpnClientImpl<'a> {
         };
         self.handle_result(&capture_id);
         capture_id.value
+    }
+
+    fn push_local_service(&mut self, action: LocalServiceFromNativeSide) {
+        let result = self.c.push_local_services(action);
+        self.handle_result(&result);
+    }
+
+    fn pull_local_service(&mut self) -> Option<LocalServiceToNativeSide> {
+        self.c.pull_local_services()
     }
 }

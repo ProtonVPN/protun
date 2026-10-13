@@ -16,9 +16,11 @@
 // along with ProtonVPN.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::binary_blob_file::BinaryBlobFile;
-use protun::api::connection::{CacheKey, Connection, PersistentCache};
+use log::info;
+use protun::api::connection::{CacheKey, Connection, IpAddress, PersistentCache};
 use protun::api::events::{ErrorEvent, Event};
 use protun::api::logger::{init_logger, ClientLogger, LogLevel};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::RwLock;
 use std::thread;
@@ -167,10 +169,11 @@ fn main()  {
     );
 
     thread::spawn(move || {
-        if let Some(fork_config) = fork_config {
-            while let Ok(event) = event_channel_receiver.recv() {
-                match event {
-                    Event::LocalAgentError { error: ErrorEvent::ForkSelectorNeeded } => {
+        let mut has_set_socks_dns = false;
+        while let Ok(event) = event_channel_receiver.recv() {
+            match event {
+                Event::LocalAgentError { error: ErrorEvent::ForkSelectorNeeded } => {
+                    if let Some(fork_config) = &fork_config {
                         let user = fork_config.username.clone();
                         let pass = fork_config.password.clone();
                         eprintln!("using login app version {}", fork_config.app_version);
@@ -184,11 +187,22 @@ fn main()  {
                         )
                         .into();
                         connection.provide_api_fork_selector(fork_selector);
+                    } else {
+                        info!("Received a `Event::LocalAgentError` with `ErrorEvent::ForkSelectorNeeded` but no fork config is set!");
                     }
-                    _ => {}
                 }
+                Event::LocalServiceAuthorizationRequested { service , peer_ip, peer_port } => {
+                    if !has_set_socks_dns {
+                        eprintln!("Setting DNS server for SOCKS...");
+                        connection.local_service_set_out_of_tunnel_dns_server(IpAddress("8.8.8.8".parse().unwrap()), 53);
+                        has_set_socks_dns = true;
+                    }
+                    eprintln!("Accepting connection from {} to {service:?}.", SocketAddr::new(peer_ip.into(), peer_port));
+                    connection.local_service_decide_connection_accepted(service, peer_ip, peer_port, true);
+                }
+                _ => {}
             }
-        };
+        }
     });
 
     while let Ok(state) = state_channel_receiver.recv() {

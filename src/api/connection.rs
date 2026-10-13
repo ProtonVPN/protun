@@ -19,7 +19,7 @@ use derive_more::Debug;
 use std::{io, net::IpAddr, thread::JoinHandle};
 
 use std::sync::Mutex;
-use crate::api::events::Event;
+use crate::api::events::{Event, PvpnClientLocalServiceKind};
 use crate::connection::pvpn_connection::{start_pvpn_connection, PvpnDependencies, PvpnMessage, SendPvpnMessage};
 use crate::connection::streams::PollWaker;
 use crate::api::state::VpnState;
@@ -138,6 +138,34 @@ impl Connection {
     #[cfg_attr(feature = "uniffi", uniffi::method)]
     pub fn debug_log(&self) {
         (self.send_pvpn_message)(PvpnMessage::DebugLog)
+    }
+
+    /// Decide whether [`peer`] is allowed to connect to *local service* [`service`].
+    /// `true` means yes (allow the connection), `false` means kill the connection.
+    #[cfg_attr(feature = "uniffi", uniffi::method)]
+    pub fn local_service_decide_connection_accepted(
+        &self,
+        service: PvpnClientLocalServiceKind,
+        peer_ip: IpAddress,
+        peer_port: u16,
+        decision: bool,
+    ) {
+        (self.send_pvpn_message)(PvpnMessage::DecideIngressAllowed {
+            service: service.into(),
+            peer_ip,
+            peer_port,
+            allowed: decision,
+        });
+    }
+
+    /// Set the out of tunnel DNS server for local services.
+    #[cfg_attr(feature = "uniffi", uniffi::method)]
+    pub fn local_service_set_out_of_tunnel_dns_server(
+        &self,
+        dns_server_ip: IpAddress,
+        dns_server_port: u16
+    ) {
+        (self.send_pvpn_message)(PvpnMessage::SetSocksDnsServer(dns_server_ip, dns_server_port));
     }
 }
 
