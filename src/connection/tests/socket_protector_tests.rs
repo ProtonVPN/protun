@@ -45,7 +45,7 @@ fn a_socket_the_host_could_not_protect_is_not_opened() {
     let mut streams = streams_protected_by(|_| false);
 
     let udp = streams.open_new_udp_stream(StreamId::from(1), server).map_err(|e| e.kind());
-    let tcp = streams.open_new_tcp_stream(StreamId::from(2), server).map_err(|e| e.kind());
+    let tcp = streams.open_new_tcp_stream(StreamId::from(2), server, None).map_err(|e| e.kind());
 
     assert_eq!(udp, Err(ErrorKind::NetworkUnreachable));
     assert_eq!(tcp, Err(ErrorKind::NetworkUnreachable));
@@ -63,7 +63,7 @@ fn the_host_protects_each_socket_before_it_connects() {
     });
 
     streams.open_new_udp_stream(StreamId::from(1), udp_server.local_addr().unwrap()).expect("a UDP socket");
-    streams.open_new_tcp_stream(StreamId::from(2), tcp_server.local_addr().unwrap()).expect("a TCP socket");
+    streams.open_new_tcp_stream(StreamId::from(2), tcp_server.local_addr().unwrap(), None).expect("a TCP socket");
 
     assert_eq!(connected_rx.try_iter().collect::<Vec<_>>(), [false, false]);
 }

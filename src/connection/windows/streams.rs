@@ -156,9 +156,9 @@ impl Streams for WindowsStreams {
         Some(stream.as_mut())
     }
 
-    fn open_new_tcp_stream(&mut self, stream_id: StreamId, remote_socket: SocketAddr) -> io::Result<()> {
+    fn open_new_tcp_stream(&mut self, stream_id: StreamId, remote_socket: SocketAddr, first_write: Option<Vec<u8>>) -> io::Result<()> {
         log::debug!("Opening up a new TCP stream");
-        match TcpSocketStream::new(&self.network_observer, &self.vpn_server_route_manager, remote_socket) {
+        match TcpSocketStream::new(&self.network_observer, &self.vpn_server_route_manager, remote_socket, first_write) {
             Ok(tcp_socket_stream) => {
                 self.register_stream(stream_id, Box::new(tcp_socket_stream));
                 self.send_streams_event();

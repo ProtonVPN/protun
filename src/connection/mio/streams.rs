@@ -40,7 +40,7 @@ pub(crate) trait MioStream: Stream {
 }
 
 pub(crate) trait MioSocketFactory {
-    fn new_tcp_socket(&self, addr: SocketAddr) -> io::Result<Box<dyn MioStream>>;
+    fn new_tcp_socket(&self, addr: SocketAddr, first_write: Option<Vec<u8>>) -> io::Result<Box<dyn MioStream>>;
     fn new_udp_socket(&self, addr: SocketAddr) -> io::Result<Box<dyn MioStream>>;
 }
 
@@ -101,8 +101,8 @@ impl Streams for MioStreams {
         Some(stream.as_mut())
     }
 
-    fn open_new_tcp_stream(&mut self, stream_id: StreamId, addr: SocketAddr) -> io::Result<()> {
-        let stream = self.socket_factory.new_tcp_socket(addr)?;
+    fn open_new_tcp_stream(&mut self, stream_id: StreamId, addr: SocketAddr, first_write: Option<Vec<u8>>) -> io::Result<()> {
+        let stream = self.socket_factory.new_tcp_socket(addr, first_write)?;
         self.register_stream(stream_id, stream, mio::Interest::READABLE | mio::Interest::WRITABLE, true)?;
         Ok(())
     }

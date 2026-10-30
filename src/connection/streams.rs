@@ -42,7 +42,9 @@ pub(crate) trait Streams {
     fn get_socket_stream_ids(&self) -> Vec<StreamId>;
 
     fn get_stream(&mut self, id: StreamId) -> Option<&mut dyn Stream>;
-    fn open_new_tcp_stream(&mut self, id: StreamId, addr: SocketAddr) -> io::Result<()>;
+    /// Opens a TCP stream. `first_write` is written as soon as the socket connects, before any
+    /// other write.
+    fn open_new_tcp_stream(&mut self, id: StreamId, addr: SocketAddr, first_write: Option<Vec<u8>>) -> io::Result<()>;
     fn open_new_udp_stream(&mut self, id: StreamId, addr: SocketAddr) -> io::Result<()>;
     fn close_stream(&mut self, id: StreamId);
 

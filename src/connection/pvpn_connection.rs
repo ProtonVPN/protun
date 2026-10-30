@@ -361,8 +361,8 @@ impl PvpnConnection {
             if let Some(action) = self.client.pull() {
                 let (stream_id, kind) = action.into_parts();
                 match kind {
-                    ActionKind::Open(open_stream) =>
-                        self.handle_open(stream_id, &open_stream),
+                    ActionKind::Open { target, first_write } =>
+                        self.handle_open(stream_id, &target, first_write),
                     ActionKind::Write(vec) =>
                         self.handle_write(stream_id, vec),
                     ActionKind::Set(socket_option) =>
@@ -458,7 +458,7 @@ impl PvpnConnection {
         self.read_from_streams(readable_streams);
     }
 
-    fn handle_open(&mut self, stream_id: StreamId, open_stream: &OpenStream) {
+    fn handle_open(&mut self, stream_id: StreamId, open_stream: &OpenStream, first_write: Option<Vec<u8>>) {
         if !self.network_recovery_handler.is_network_available() {
             log::info!("no network available, returning NetworkUnreachable for stream {:?}", stream_id);
             self.client.push_error(stream_id, ErrorKind::NetworkUnreachable);
@@ -468,15 +468,21 @@ impl PvpnConnection {
         let is_udp = open_stream.kind() == VpnStreamKind::Udp;
         log::info!("opening {} socket id={:?}: {}",
             if is_udp { "udp" } else { "tcp" }, stream_id, open_stream.addr());
-        let open_result = if is_udp {
-            self.streams.open_new_udp_stream(stream_id, open_stream.addr())
+        // A UDP socket can send right after it opens. A TCP socket writes `first_write` once it
+        // connects.
+        let (open_result, udp_first_write) = if is_udp {
+            (self.streams.open_new_udp_stream(stream_id, open_stream.addr()), first_write)
         } else {
-            self.streams.open_new_tcp_stream(stream_id, open_stream.addr())
+            (self.streams.open_new_tcp_stream(stream_id, open_stream.addr(), first_write), None)
         };
         match open_result {
             Ok(()) => {
                 self.network_recovery_handler.on_successful_socket_open();
-                if !is_udp {
+                if is_udp {
+                    if let Some(data) = udp_first_write {
+                        self.handle_write(stream_id, data);
+                    }
+                } else {
                     self.streams.set_poll_enable_wait_for_write(stream_id, true);
                 }
             }

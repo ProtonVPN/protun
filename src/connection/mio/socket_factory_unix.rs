@@ -63,7 +63,7 @@ const TCP_RECV_BUFFER_SIZE: usize = 512 * 1024;
 
 impl MioSocketFactory for SocketFactoryUnix {
 
-    fn new_tcp_socket(&self, addr: SocketAddr) -> io::Result<Box<dyn MioStream>> {
+    fn new_tcp_socket(&self, addr: SocketAddr, first_write: Option<Vec<u8>>) -> io::Result<Box<dyn MioStream>> {
         // Create raw socket2 TCP socket to be able to get the file descriptor before connecting
         // (needed by android to protect the socket from being routed via tun)
         let sock = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
@@ -81,7 +81,7 @@ impl MioSocketFactory for SocketFactoryUnix {
         }
         let std_tcp = std::net::TcpStream::from(sock);
         let mio_tcp = TcpStream::from_std(std_tcp);
-        Ok(Box::new(TcpSocketStream::new(mio_tcp)))
+        Ok(Box::new(TcpSocketStream::new(mio_tcp, first_write)))
     }
 
     fn new_udp_socket(&self, addr: SocketAddr) -> io::Result<Box<dyn MioStream>> {

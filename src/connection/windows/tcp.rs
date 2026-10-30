@@ -42,7 +42,7 @@ pub(crate) struct TcpSocketStream {
 }
 
 impl TcpSocketStream {
-    pub fn new(network_observer: &NetworkObserver, vpn_server_route_manager: &VpnServerRouteManager, remote_socket: SocketAddr) -> io::Result<TcpSocketStream> {
+    pub fn new(network_observer: &NetworkObserver, vpn_server_route_manager: &VpnServerRouteManager, remote_socket: SocketAddr, first_write: Option<Vec<u8>>) -> io::Result<TcpSocketStream> {
         let (tcp_stream, socket_interface, route) = create(network_observer, vpn_server_route_manager, remote_socket)?;
         let raw_socket: SOCKET = SOCKET(tcp_stream.as_raw_socket() as usize);
         match SocketHandle::new(raw_socket) {
@@ -50,7 +50,7 @@ impl TcpSocketStream {
                 socket: tcp_stream,
                 interface: socket_interface,
                 _route: route,
-                write_buffer: VecDeque::new(),
+                write_buffer: first_write.into_iter().collect(),
                 socket_handle: handle,
                 is_readable: false,
                 is_writable: false,

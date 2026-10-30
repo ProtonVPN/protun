@@ -47,7 +47,7 @@ fn a_slow_server_receives_everything_in_order_once_it_reads_again() {
     let socket_factory = SocketFactoryUnix::new(None, ClientMonotonicFactory::new());
     let mut streams = MioStreams::new(None, Box::new(socket_factory), poll).expect("streams without a tun");
     let stream_id = StreamId::from(1);
-    streams.open_new_tcp_stream(stream_id, server.local_addr().unwrap()).expect("a TCP socket");
+    streams.open_new_tcp_stream(stream_id, server.local_addr().unwrap(), None).expect("a TCP socket");
     let (mut server_connection, _) = server.accept().unwrap();
     streams.poll(Some(POLL_FALLBACK_TIMEOUT)).expect("poll failed");
     streams.set_poll_enable_wait_for_write(stream_id, false);
@@ -82,4 +82,28 @@ fn a_slow_server_receives_everything_in_order_once_it_reads_again() {
     let received = server_thread.join().unwrap();
     assert_eq!(received.len(), sent.len());
     assert!(received == sent, "the server received different data than was written");
+}
+
+/// The first packet of a TCP stream can come with the request to open it. The
+/// socket sends it once it connects, before anything written later.
+#[test]
+fn the_first_write_is_sent_once_the_socket_connects_and_before_later_writes() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (poll, _waker) = MioStreams::create_mio_poll_with_waker().expect("a poll");
+    let socket_factory = SocketFactoryUnix::new(None, ClientMonotonicFactory::new());
+    let mut streams = MioStreams::new(None, Box::new(socket_factory), poll).expect("streams without a tun");
+    let stream_id = StreamId::from(1);
+    streams.open_new_tcp_stream(stream_id, server.local_addr().unwrap(), Some(b"first".to_vec())).expect("a TCP socket");
+    let (mut server_connection, _) = server.accept().unwrap();
+
+    let results = streams.poll(Some(POLL_FALLBACK_TIMEOUT)).expect("poll failed");
+    assert!(results.iter().any(|result| result.stream_id == stream_id && result.is_writable), "the socket did not connect");
+    let stream = streams.get_stream(stream_id).unwrap();
+    assert_eq!(pending_write(stream.write_from_buffer()), PendingWrite::No);
+    assert_eq!(pending_write(stream.write(b" second".to_vec())), PendingWrite::No);
+    streams.close_stream(stream_id);
+
+    let mut received = Vec::new();
+    server_connection.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"first second");
 }

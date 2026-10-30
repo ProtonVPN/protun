@@ -31,9 +31,9 @@ pub(crate) struct TcpSocketStream {
     write_buffer: VecDeque<Vec<u8>>
 }
 impl TcpSocketStream {
-    pub fn new(tcp: TcpStream) -> TcpSocketStream {
+    pub fn new(tcp: TcpStream, first_write: Option<Vec<u8>>) -> TcpSocketStream {
         log::info!("TCP local_addr: {:?}", tcp.local_addr());
-        TcpSocketStream { sock: tcp, write_buffer: VecDeque::new() }
+        TcpSocketStream { sock: tcp, write_buffer: first_write.into_iter().collect() }
     }
 }
 impl MioStream for TcpSocketStream {
