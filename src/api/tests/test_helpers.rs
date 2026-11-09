@@ -26,7 +26,6 @@ use std::sync::RwLock;
 use std::time::Instant;
 use mio::net::UdpSocket;
 use pvpnclient::LocalAgentMessage;
-use rand::RngExt;
 
 use crate::{
     api::{
@@ -44,7 +43,8 @@ use crate::{
         },
     },
 };
-use crate::api::connection::{CacheKey, ConnectionMode, EventCallback, MuonEnv, PersistentCache, SniStrategy};
+use crate::api::connection::{CacheKey, ConnectionMode, EventCallback, MuonEnv, PcapFileInfo, PersistentCache, SniStrategy};
+use crate::api::connection_unix::SocketProtector;
 use crate::api::events::Event;
 use crate::connection::pvpn_connection::PvpnDependencies;
 use super::test_clocks::{TestMonotonicClock, TestRealtimeClock};
@@ -83,6 +83,7 @@ impl StateChangedCallback for TestStateChangedCallback {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct InMemoryCache {
     pub(crate) cache: Arc<RwLock<HashMap<CacheKey, Vec<u8>>>>
 }
@@ -185,7 +186,13 @@ impl ConnectionTestHelper {
     }
 
     pub(crate) fn expect_event(&mut self, predicate: impl Fn(&Event) -> bool) -> Event {
-        let max_wait = Duration::from_millis(10);
+        self.expect_event_within(Duration::from_millis(10), predicate)
+    }
+
+    /// Variant of [Self::expect_event] for events that the connection loop
+    /// sends after slow work, e.g. after it wrote a packet capture file to
+    /// disk.
+    pub(crate) fn expect_event_within(&mut self, max_wait: Duration, predicate: impl Fn(&Event) -> bool) -> Event {
         let now = Instant::now();
         while now.elapsed() < max_wait {
             let left = max_wait - now.elapsed();
@@ -205,6 +212,19 @@ pub(crate) fn prepare_connection_test(
     network_available: bool,
     create_tun: bool,
 ) -> ConnectionTestHelper {
+    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None)
+}
+
+/// Variant of [prepare_connection_test] with the optional parts of an app's
+/// connect call.
+pub(crate) fn prepare_connection_test_with(
+    peers: Vec<PeerInfo>,
+    private_key: [u8; 32],
+    network_available: bool,
+    create_tun: bool,
+    pcap_file: Option<PcapFileInfo>,
+    socket_protector: Option<Box<dyn SocketProtector>>,
+) -> ConnectionTestHelper {
     let _ = env_logger::builder().is_test(true).try_init();
 
     let (state_updated_sender, state_updated_receiver) = mpsc::channel::<VpnState>();
@@ -214,41 +234,24 @@ pub(crate) fn prepare_connection_test(
     let monotonic_clock_clone = monotonic_clock.clone();
     let realtime_clock_clone = realtime_clock.clone();
 
-    let client_tun_socket_addr = SocketAddr::from((
-        Ipv4Addr::LOCALHOST,
-        rand::rng().random_range(10000..65535),
-    ));
-
-    let tun_socket = if create_tun {
-        let tun_socket = std::net::UdpSocket::bind(SocketAddr::from_str("0.0.0.0:0").unwrap()).unwrap();
-        tun_socket.connect(client_tun_socket_addr).unwrap();
-        Some(tun_socket)
-    } else {
-        None
-    };
-
-    let tun_socket_addr = tun_socket.as_ref().map(|s| s.local_addr().unwrap());
+    let (tun_socket, client_tun_socket) = create_tun.then(|| create_udp_tun_socket_pair().unwrap()).unzip();
 
     // Launch connection loop
-    let socket_factory = Box::new(SocketFactoryUnix::new(None, ClientMonotonicFactory::new()));
+    let socket_factory = Box::new(SocketFactoryUnix::new(socket_protector, ClientMonotonicFactory::new()));
     let (poll, waker) =
         MioStreams::create_mio_poll_with_waker().expect("Failed to create mio poll");
     let connection = Connection::connect_internal(
         Box::new(waker),
         move |_| {
             // Prepare TUN
-            let tun_stream = if let Some(tun_socket_addr) = tun_socket_addr {
-                Some(create_udp_tun_stream(client_tun_socket_addr, tun_socket_addr).unwrap())
-            } else {
-                None
-            };
+            let tun_stream = client_tun_socket.map(|socket| create_udp_tun_stream(socket).unwrap());
 
             let cache: Box<dyn PersistentCache> = Box::new(InMemoryCache::new());
 
             let config = InitialConnectionConfig {
                 peers,
                 network_available,
-                pcap_file: None,
+                pcap_file,
                 sni_strategy: SniStrategy::Random,
                 connection_mode: ConnectionMode::NoLocalAgent {
                     wg_private_key: Some(WgClientPrivateKey(private_key))
@@ -293,17 +296,27 @@ pub(crate) fn prepare_connection_test(
     }
 }
 
-pub(crate) fn create_udp_tun_stream(
-    bind_addr: SocketAddr,
-    connect_to: SocketAddr,
-) -> Result<Box<dyn MioStream>, io::Error> {
-    let udp = UdpSocket::bind(bind_addr)?;
-    udp.connect(connect_to)?;
-    Ok(Box::new(UdpSocketStream::new(udp, ClientMonotonicFactory::new())?))
+/// Creates two UDP sockets connected to each other, to be used in place of the
+/// TUN device.
+pub(crate) fn create_udp_tun_socket_pair() -> Result<(std::net::UdpSocket, std::net::UdpSocket), io::Error> {
+    let tun_socket = std::net::UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    let client_tun_socket = std::net::UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+    tun_socket.connect(client_tun_socket.local_addr()?)?;
+    client_tun_socket.connect(tun_socket.local_addr()?)?;
+    Ok((tun_socket, client_tun_socket))
+}
+
+pub(crate) fn create_udp_tun_stream(socket: std::net::UdpSocket) -> Result<Box<dyn MioStream>, io::Error> {
+    socket.set_nonblocking(true)?;
+    Ok(Box::new(UdpSocketStream::new(UdpSocket::from_std(socket), ClientMonotonicFactory::new())?))
 }
 
 pub(crate) fn create_udp_peer(id: u8) -> (std::net::UdpSocket, PeerInfo) {
-    let socket = std::net::UdpSocket::bind(SocketAddr::from_str("0.0.0.0:0").unwrap()).unwrap();
+    create_udp_peer_on("0.0.0.0", id)
+}
+
+pub(crate) fn create_udp_peer_on(ip: &str, id: u8) -> (std::net::UdpSocket, PeerInfo) {
+    let socket = std::net::UdpSocket::bind(SocketAddr::new(ip.parse().unwrap(), 0)).unwrap();
     let socket_addr = socket.local_addr().unwrap();
     (socket, PeerInfo {
         peer_id: format!("peer_{id}"),
@@ -354,6 +367,9 @@ impl ConnectionState {
 pub(crate) struct LocalAgentTestHandles {
     pub(crate) helper: ConnectionTestHelper,
     pub(crate) script: DummyLocalAgentScript,
+    /// Shares its entries with the [PersistentCache] that the connection stores
+    /// secrets in.
+    pub(crate) cache: InMemoryCache,
 }
 
 /// Variant of [prepare_connection_test] that runs in [ConnectionMode::LocalAgent] mode.
@@ -377,20 +393,10 @@ pub(crate) fn prepare_local_agent_connection_test(
     let realtime_clock_clone = realtime_clock.clone();
     let script = DummyLocalAgentScript::new(all_messages);
     let script_clone = script.clone();
+    let cache = InMemoryCache::new();
+    let cache_clone = cache.clone();
 
-    let client_tun_socket_addr = SocketAddr::from((
-        Ipv4Addr::LOCALHOST,
-        rand::rng().random_range(10000..65535),
-    ));
-
-    let tun_socket = if create_tun {
-        let tun_socket = std::net::UdpSocket::bind(SocketAddr::from_str("0.0.0.0:0").unwrap()).unwrap();
-        tun_socket.connect(client_tun_socket_addr).unwrap();
-        Some(tun_socket)
-    } else {
-        None
-    };
-    let tun_socket_addr = tun_socket.as_ref().map(|s| s.local_addr().unwrap());
+    let (tun_socket, client_tun_socket) = create_tun.then(|| create_udp_tun_socket_pair().unwrap()).unzip();
 
     let socket_factory = Box::new(SocketFactoryUnix::new(None, ClientMonotonicFactory::new()));
     let (poll, waker) =
@@ -399,13 +405,9 @@ pub(crate) fn prepare_local_agent_connection_test(
     let connection = Connection::connect_internal(
         Box::new(waker),
         move |_| {
-            let tun_stream = if let Some(tun_socket_addr) = tun_socket_addr {
-                Some(create_udp_tun_stream(client_tun_socket_addr, tun_socket_addr).unwrap())
-            } else {
-                None
-            };
+            let tun_stream = client_tun_socket.map(|socket| create_udp_tun_stream(socket).unwrap());
 
-            let cache: Box<dyn PersistentCache> = Box::new(InMemoryCache::new());
+            let cache: Box<dyn PersistentCache> = Box::new(cache_clone);
 
             let config = InitialConnectionConfig {
                 peers,
@@ -460,5 +462,6 @@ pub(crate) fn prepare_local_agent_connection_test(
             realtime_clock,
         },
         script,
+        cache,
     }
 }

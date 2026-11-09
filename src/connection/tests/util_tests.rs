@@ -97,6 +97,17 @@ fn sanitize_ipv6_peers() {
     );
 }
 
+#[cfg(feature = "local-agent")]
+#[test]
+fn chosen_exit_label_reaches_pvpnclient() {
+    // The user picked one exit of this server.
+    let with_exit = PeerInfo { exit_label: Some("7".to_string()), ..peer("10.0.0.1", 1) };
+    assert_eq!(with_exit.as_peer().bouncing_labels(), Some(&vec!["7".to_string()]));
+
+    // Without a pick, the server chooses the exit.
+    assert_eq!(peer("10.0.0.1", 1).as_peer().bouncing_labels(), None);
+}
+
 fn peer(ip: &str, priority: i32) -> PeerInfo {
     peer_with_id(ip, priority, format!("peer-{ip}-{priority}"))
 }

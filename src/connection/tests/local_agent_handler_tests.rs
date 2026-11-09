@@ -136,6 +136,117 @@ fn muon_fork_selector_needed_emits_api_session_expired() {
     assert!(matches!(event, Some(Event::LocalAgentError { error: ErrorEvent::ForkSelectorNeeded })));
 }
 
+#[test]
+fn user_jails_are_mapped_to_actionable_reasons() {
+    let message = || "server message".to_string();
+    let cases = [
+        // The user has to pass 2FA again.
+        (ToHandleJail::Require2FA(message()), WaitJailReason::Need2FA),
+        (ToHandleJail::RequireRecent2FA(message()), WaitJailReason::Need2FA),
+        (ToHandleJail::Expired2FA(message()), WaitJailReason::Need2FA),
+        (ToHandleJail::WaitingClientChallengeReply(message()), WaitJailReason::WaitingClientChallengeReply),
+
+        // The account does not allow this connection.
+        (ToHandleJail::PolicyViolation2(message()), WaitJailReason::PendingInvoice),
+        (ToHandleJail::BadUserBehavior(message()), WaitJailReason::BadUserBehavior),
+        (ToHandleJail::DisabledUser(message()), WaitJailReason::DisabledUser),
+
+        // Too many devices are connected, whatever the plan.
+        (ToHandleJail::SessionOverLimit(message()), WaitJailReason::SessionOverLimit),
+        (ToHandleJail::FreeSessionOverLimit(message()), WaitJailReason::SessionOverLimit),
+        (ToHandleJail::BasicSessionOverLimit(message()), WaitJailReason::SessionOverLimit),
+        (ToHandleJail::PlusSessionOverLimit(message()), WaitJailReason::SessionOverLimit),
+        (ToHandleJail::VisionarySessionOverLimit(message()), WaitJailReason::SessionOverLimit),
+        (ToHandleJail::ProSessionOverLimit(message()), WaitJailReason::SessionOverLimit),
+
+        // A newer server may send a code this version does not know.
+        (ToHandleJail::Unknown(86999, message()), WaitJailReason::Other),
+    ];
+    for (jail, reason) in cases {
+        let jail = Jail::ToHandle(jail);
+        let code = jail.code();
+        let mut handler = LocalAgentHandler::new();
+        handler.handle_message(LocalAgentMessage::LocalAgentConnected);
+        handler.handle_message(LocalAgentMessage::Value(LocalAgentValue::Jails(Some(Jails(HashSet::from([jail]))))));
+
+        let ConnectionState::ConnectingToLocalAgent {
+            wait_reason: Some(AgentConnectionWaitReason::HardJailed { jails }), ..
+        } = handler.get_state(peer("1.2.3.4")) else {
+            panic!("the jail with code {code} must keep the app waiting");
+        };
+        assert_eq!(jails, vec![WaitJail { reason, code, message: message() }]);
+    }
+}
+
+#[test]
+fn peer_change_clears_jails_of_the_previous_peer() {
+    let mut handler = LocalAgentHandler::new();
+    let peer1 = peer("1.1.1.1");
+    handler.on_connected_to_peer(&peer1);
+    handler.handle_message(LocalAgentMessage::LocalAgentConnected);
+    handler.handle_message(LocalAgentMessage::Value(LocalAgentValue::Jails(Some(
+        Jails(HashSet::from([Jail::ToHandle(ToHandleJail::PolicyViolation1("low plan".to_string()))]))
+    ))));
+    assert!(matches!(
+        handler.get_state(peer1),
+        ConnectionState::ConnectingToLocalAgent {
+            wait_reason: Some(AgentConnectionWaitReason::HardJailed { .. }), ..
+        }
+    ));
+
+    // The user moves to a server that the plan covers.
+    let peer2 = peer("2.2.2.2");
+    handler.on_connected_to_peer(&peer2);
+    assert!(matches!(
+        handler.get_state(peer2.clone()),
+        ConnectionState::ConnectingToLocalAgent { wait_reason: None, .. }
+    ));
+
+    handler.handle_message(LocalAgentMessage::LocalAgentConnected);
+    assert!(matches!(handler.get_state(peer2), ConnectionState::Connected { .. }));
+}
+
+#[test]
+fn peer_change_discards_stats_replies_of_the_previous_peer() {
+    let mut handler = LocalAgentHandler::new();
+    handler.on_connected_to_peer(&peer("1.1.1.1"));
+    handler.handle_message(LocalAgentMessage::LocalAgentConnected);
+
+    // We shouldn't receive a local agent message if we're just connecting.
+    for value in [
+        LocalAgentValue::StatsBytesSent(Some(1000)),
+        LocalAgentValue::StatsBytesReceived(Some(2000)),
+        LocalAgentValue::StatsNetshieldBlockCountMalicious(Some(10)),
+        LocalAgentValue::StatsNetshieldBlockCountTracking(Some(10)),
+        LocalAgentValue::StatsNetshieldBlockCountAdult(Some(10)),
+    ] {
+        assert!(handler.handle_message(LocalAgentMessage::Value(value)).is_none());
+    }
+
+    // Make sure we get all of Local Agent's messages when reconnecting.
+    handler.on_connected_to_peer(&peer("2.2.2.2"));
+    handler.handle_message(LocalAgentMessage::LocalAgentConnected);
+    let events: Vec<Event> = [
+        LocalAgentValue::StatsBytesSent(Some(1)),
+        LocalAgentValue::StatsBytesReceived(Some(2)),
+        LocalAgentValue::StatsNetshieldBlockCountAds(Some(0)),
+        LocalAgentValue::StatsNetshieldBlockCountMalicious(Some(0)),
+        LocalAgentValue::StatsNetshieldBlockCountTracking(Some(0)),
+        LocalAgentValue::StatsNetshieldBlockCountAdult(Some(0)),
+    ].into_iter().filter_map(|value| handler.handle_message(LocalAgentMessage::Value(value))).collect();
+
+    // Every counter in the local agent stats should come from the new server.
+    assert!(matches!(events.as_slice(), [Event::LocalAgentStats {
+        bytes_sent: Some(1),
+        bytes_received: Some(2),
+        ads_blocked: Some(0),
+        malicious_blocked: Some(0),
+        trackers_blocked: Some(0),
+        adult_content_blocked: Some(0),
+        ..
+    }]), "stats event mixes two servers: {events:?}");
+}
+
 fn peer(ip: &str) -> PeerConnectionInfo {
     PeerConnectionInfo {
         peer_id: "p".to_string(),

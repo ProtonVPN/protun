@@ -17,15 +17,16 @@
 
 use crate::api::local_agent::WaitJail;
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::thread;
 use std::time::Duration;
 use pvpnclient::{HandledJail, ToHandleJail, LocalAgentAction, LocalAgentMessage, LocalAgentSelector, LocalAgentValue};
-use crate::api::connection::{ConnectivityEvent, IpAddress};
-use crate::api::events::Event;
-use crate::api::local_agent::{LocalAgentSettings, NetshieldLevel, WaitJailReason};
+use pvpnclient::{LocalAgentError, LocalAgentServerError};
+use crate::api::connection::{CacheKey, ConfigUpdate, ConnectivityEvent, Cookie, Cookies, ForkSelectorInfo, IpAddress, PersistentCache};
+use crate::api::events::{ErrorEvent, Event, LocalAgentSettingType};
+use crate::api::local_agent::{AgentConnectionInfo, LocalAgentSettings, NetshieldLevel, WaitJailReason};
 use crate::api::state::{AgentConnectionWaitReason, ConnectionState, PeerConnectionInfo, Protocol};
-use crate::api::tests::dummy_protocol::DummyProtocolPacket;
+use crate::api::tests::dummy_protocol::{DummyProtocolPacket, FORKED_API_SESSION, GENERATED_PRIVATE_KEY, REFRESHED_CERTIFICATE};
 use crate::api::tests::test_helpers::{create_udp_peer, prepare_local_agent_connection_test, LocalAgentTestHandles};
 
 fn connect_with_udp_for_local_agent(messages: HashMap<String, LocalAgentMessage>) -> (LocalAgentTestHandles, UdpSocket, SocketAddr) {
@@ -306,3 +307,295 @@ fn local_agent_get_stats() {
     handles.helper.connection.disconnect_and_wait();
 }
 
+#[cfg(feature = "local-agent")]
+#[test_log::test]
+fn local_agent_settings_requested_on_connect() {
+    // The user chose these settings before connecting.
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut handles = prepare_local_agent_connection_test(
+        vec![udp_server_peer],
+        true,
+        true,
+        LocalAgentSettings {
+            split_tcp: Some(true),
+            netshield_level: Some(NetshieldLevel::AdultAndAdsAndMalwareFilter),
+            soft_jail: Some(false),
+            port_forwarding: Some(true),
+            random_nat: Some(false),
+            circumvention_routing: None,
+        },
+        HashMap::new(),
+    );
+
+    // pvpnclient has the settings by the time the first handshake goes out.
+    let (handshake, _) = handles.helper.recv_udp(&udp_server_socket).unwrap();
+    assert!(matches!(handshake, DummyProtocolPacket::Handshake(_, _)));
+    let requested = handles.script.get_settings().unwrap().session_settings;
+    assert_eq!(requested.split_tcp, Some(true));
+    assert_eq!(requested.netshield_level, Some(pvpnclient::NetshieldLevel::AdultAndAdsAndMalwareFilter));
+    assert_eq!(requested.softjail, Some(false));
+    assert_eq!(requested.port_forwarding, Some(true));
+    assert_eq!(requested.random_nat, Some(false));
+    assert_eq!(requested.circumvention_routing, None);
+
+    handles.helper.connection.disconnect_and_wait();
+}
+
+#[cfg(feature = "local-agent")]
+#[test_log::test]
+fn connection_details_reported_by_local_agent() {
+    let connected_id = "connected";
+    let exit_v4 = Ipv4Addr::new(198, 51, 100, 13);
+    let exit_v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x13);
+    let first_report = [
+        ("exit_v4", LocalAgentValue::InfoExitIpv4(Some(exit_v4))),
+        ("exit_v6", LocalAgentValue::InfoExitIpv6(Some(exit_v6))),
+        ("mtu", LocalAgentValue::InfoTunnelMtu(Some(1380))),
+        ("isp_ip", LocalAgentValue::InfoRemoteReal(Some("203.0.113.7".to_string()))),
+        ("isp_country", LocalAgentValue::InfoRemoteRealLocationCode(Some("CH".to_string()))),
+        ("netshield", LocalAgentValue::SettingsNetshieldLevel(Some(pvpnclient::NetshieldLevel::MalwareFilter))),
+        ("split_tcp", LocalAgentValue::SettingsSplitTcp(Some(true))),
+        ("port_forwarding", LocalAgentValue::SettingsPortForwarding(Some(true))),
+        ("random_nat", LocalAgentValue::SettingsRandomNat(Some(false))),
+        ("circumvention_routing", LocalAgentValue::SettingsCircumventionRouting(Some(false))),
+    ];
+    let later_changes = [
+        ("mtu_lowered", LocalAgentValue::InfoTunnelMtu(Some(1280))),
+        ("exit_v6_withdrawn", LocalAgentValue::InfoExitIpv6(None)),
+        ("port_forwarding_off", LocalAgentValue::SettingsPortForwarding(Some(false))),
+        ("random_nat_on", LocalAgentValue::SettingsRandomNat(Some(true))),
+    ];
+    let first_report_ids = first_report.each_ref().map(|(id, _)| *id);
+    let later_change_ids = later_changes.each_ref().map(|(id, _)| *id);
+    let mut messages = HashMap::from([
+        (connected_id.to_string(), LocalAgentMessage::LocalAgentConnected)
+    ]);
+    for (id, value) in first_report.into_iter().chain(later_changes) {
+        messages.insert(id.to_string(), LocalAgentMessage::Value(value));
+    }
+
+    let (mut handles, server_sock, client_addr) = connect_with_udp_for_local_agent(messages);
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: connected_id.to_string() }).unwrap();
+
+    // The server describes the connection after the local agent connects.
+    for id in first_report_ids {
+        handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: id.to_string() }).unwrap();
+    }
+    let mut expected = AgentConnectionInfo {
+        server_exit_v4: Some(IpAddress(exit_v4.into())),
+        server_exit_v6: Some(IpAddress(exit_v6.into())),
+        server_mtu: Some(1380),
+        user_isp_ip: Some("203.0.113.7".to_string()),
+        user_isp_country_code: Some("CH".to_string()),
+        settings: LocalAgentSettings {
+            split_tcp: Some(true),
+            netshield_level: Some(NetshieldLevel::MalwareFilter),
+            soft_jail: None,
+            port_forwarding: Some(true),
+            random_nat: Some(false),
+            circumvention_routing: Some(false),
+        },
+        ..Default::default()
+    };
+    handles.helper.expect_state(|state| matches!(
+        &state.connection_state,
+        ConnectionState::Connected { agent_info: Some(info), .. } if info == &expected
+    ));
+
+    // Some values change while the connection stays up.
+    for id in later_change_ids {
+        handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: id.to_string() }).unwrap();
+    }
+    expected.server_mtu = Some(1280);
+    expected.server_exit_v6 = None;
+    expected.settings.port_forwarding = Some(false);
+    expected.settings.random_nat = Some(true);
+    handles.helper.expect_state(|state| matches!(
+        &state.connection_state,
+        ConnectionState::Connected { agent_info: Some(info), .. } if info == &expected
+    ));
+
+    handles.helper.connection.disconnect_and_wait();
+}
+
+#[cfg(feature = "local-agent")]
+#[test_log::test]
+fn settings_refused_by_server_policy() {
+    let connected_id = "connected";
+    let port_forwarding_off_id = "port_forwarding_off";
+    let refusals = [
+        ("netshield", LocalAgentServerError::NetshieldLevelPolicyRefused),
+        ("bouncing", LocalAgentServerError::BouncingPolicyRefused),
+        ("port_forwarding", LocalAgentServerError::PortFwPolicyRefused),
+        ("split_tcp", LocalAgentServerError::SplitTcpPolicyRefused),
+        ("random_nat", LocalAgentServerError::RandomNatPolicyRefused),
+    ];
+    let refusal_ids = refusals.each_ref().map(|(id, _)| *id);
+    let mut messages = HashMap::from([
+        (connected_id.to_string(), LocalAgentMessage::LocalAgentConnected),
+        (port_forwarding_off_id.to_string(), LocalAgentMessage::Value(LocalAgentValue::SettingsPortForwarding(Some(false)))),
+    ]);
+    for (id, error) in refusals {
+        messages.insert(id.to_string(), LocalAgentMessage::Error(LocalAgentError::ServerError(error)));
+    }
+
+    let (mut handles, server_sock, client_addr) = connect_with_udp_for_local_agent(messages);
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: connected_id.to_string() }).unwrap();
+    handles.helper.expect_state(|state| matches!(&state.connection_state, ConnectionState::Connected { .. }));
+
+    // The user turns on features that the plan does not include.
+    handles.helper.connection.update_local_agent_settings(LocalAgentSettings {
+        split_tcp: Some(true),
+        netshield_level: Some(NetshieldLevel::AdsAndMalwareFilter),
+        port_forwarding: Some(true),
+        random_nat: Some(true),
+        ..Default::default()
+    });
+
+    // The server refuses every feature outside the plan and reports that port
+    // forwarding stays off.
+    for id in refusal_ids {
+        handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: id.to_string() }).unwrap();
+    }
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: port_forwarding_off_id.to_string() }).unwrap();
+
+    // The connection stays up. The library asked pvpnclient for port
+    // forwarding, but the server said no.
+    handles.helper.expect_state(|state| matches!(
+        &state.connection_state,
+        ConnectionState::Connected { agent_info: Some(info), .. } if info.settings.port_forwarding == Some(false)
+    ));
+    assert_eq!(handles.script.get_settings().unwrap().session_settings.port_forwarding, Some(true));
+
+    // The app was told which settings to turn back off.
+    let refused_settings: Vec<LocalAgentSettingType> = handles.helper.event_receiver.try_iter().filter_map(|event| match event {
+        Event::LocalAgentError { error: ErrorEvent::LocalAgentSettingPolicyRefused { setting } } => Some(setting),
+        _ => None,
+    }).collect();
+    assert!(matches!(refused_settings.as_slice(), [
+        LocalAgentSettingType::NetshieldLevel,
+        LocalAgentSettingType::Bouncing,
+        LocalAgentSettingType::PortForwarding,
+        LocalAgentSettingType::SplitTcp,
+        LocalAgentSettingType::RandomNat,
+    ]), "unexpected refusals: {refused_settings:?}");
+
+    handles.helper.connection.disconnect_and_wait();
+}
+
+#[cfg(feature = "local-agent")]
+#[test_log::test]
+fn connect_without_cached_secrets() {
+    let fork_selector_needed_id = "fork_selector_needed";
+    let connected_id = "connected";
+    let messages = HashMap::from([
+        (fork_selector_needed_id.to_string(), LocalAgentMessage::MuonForkSelectorNeeded),
+        (connected_id.to_string(), LocalAgentMessage::LocalAgentConnected),
+    ]);
+
+    // ProTUN generates a new private key when connecting for the first time.
+    let (mut handles, server_sock, client_addr) = connect_with_udp_for_local_agent(messages);
+    assert_eq!(handles.cache.get(CacheKey::PrivateKey), Some(GENERATED_PRIVATE_KEY.to_vec()));
+
+    // ProTUN should ask for a fork selector to refresh the certificate.
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: fork_selector_needed_id.to_string() }).unwrap();
+    handles.helper.connection.provide_api_fork_selector(ForkSelectorInfo {
+        selector: "fork-selector".to_string(),
+        cookies: Cookies { items: vec![
+            Cookie { name: "Session-Id".to_string(), value: "session-id-value".to_string() },
+            Cookie { name: "Tag".to_string(), value: "default".to_string() },
+        ]},
+    });
+
+    // The local agent connects once we fetch the certificate.
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: connected_id.to_string() }).unwrap();
+    handles.helper.expect_state(|state| matches!(&state.connection_state, ConnectionState::Connected { .. }));
+
+    // ProTUN asks the app for the fork selector, we should receive one, fork
+    // the session, and store it to the keychain.
+    handles.helper.expect_event(|event| matches!(event, Event::LocalAgentError { error: ErrorEvent::ForkSelectorNeeded }));
+    let Some(LocalAgentAction::ProvideAuthForkSelector(selector, cookies)) = handles.script.get_last_action() else {
+        panic!("expect ProvideAuthForkSelector");
+    };
+    assert_eq!(selector, "fork-selector");
+    assert_eq!(
+        cookies.iter().map(|cookie| (cookie.name(), cookie.value())).collect::<Vec<_>>(),
+        vec![("Session-Id", "session-id-value"), ("Tag", "default")]
+    );
+    assert_eq!(handles.cache.get(CacheKey::ApiSession), Some(FORKED_API_SESSION.to_vec()));
+
+    handles.helper.connection.disconnect_and_wait();
+}
+
+#[cfg(feature = "local-agent")]
+#[test_log::test]
+fn leave_low_plan_jail_after_certificate_refresh() {
+    let connected_id = "connected";
+    let low_plan_id = "low_plan";
+    let jails_cleared_id = "jails_cleared";
+    let messages = HashMap::from([
+        (connected_id.to_string(), LocalAgentMessage::LocalAgentConnected),
+        (low_plan_id.to_string(), LocalAgentMessage::Value(LocalAgentValue::Jails(Some(
+            pvpnclient::Jails(HashSet::from([
+                pvpnclient::Jail::ToHandle(ToHandleJail::PolicyViolation1("low plan".to_string())),
+            ]))
+        )))),
+        (jails_cleared_id.to_string(), LocalAgentMessage::Value(LocalAgentValue::Jails(None))),
+    ]);
+
+    // The server jails the user because the plan does not cover this server.
+    let (mut handles, server_sock, client_addr) = connect_with_udp_for_local_agent(messages);
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: connected_id.to_string() }).unwrap();
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: low_plan_id.to_string() }).unwrap();
+    handles.helper.expect_state(|state| matches!(
+        &state.connection_state,
+        ConnectionState::ConnectingToLocalAgent { wait_reason: Some(AgentConnectionWaitReason::HardJailed { jails }), .. }
+            if matches!(jails.as_slice(), [WaitJail { reason: WaitJailReason::LowPlan, .. }])
+    ));
+
+    // User upgrades, app asks for a new certificate for the plan.
+    handles.helper.connection.invalidate_certificate();
+
+    // The server allows the user to connect.
+    handles.helper.send_udp_to(&server_sock, &client_addr, &DummyProtocolPacket::LocalAgentMessage { id: jails_cleared_id.to_string() }).unwrap();
+    handles.helper.expect_state(|state| matches!(&state.connection_state, ConnectionState::Connected { .. }));
+
+    // pvpnclient was told to refresh, and the app got the new certificate.
+    assert!(matches!(handles.script.get_last_action(), Some(LocalAgentAction::TriggerCertificateRefresh)));
+    assert_eq!(handles.cache.get(CacheKey::Certificate), Some(REFRESHED_CERTIFICATE.to_vec()));
+
+    handles.helper.connection.disconnect_and_wait();
+}
+
+#[cfg(feature = "local-agent")]
+#[test_log::test]
+fn update_peer_and_settings_while_connected() {
+    let connected_id = "connected";
+    let messages = HashMap::from([
+        (connected_id.to_string(), LocalAgentMessage::LocalAgentConnected)
+    ]);
+
+    let (mut handles, peer_1_socket, peer_1_client_addr) = connect_with_udp_for_local_agent(messages);
+    handles.helper.send_udp_to(&peer_1_socket, &peer_1_client_addr, &DummyProtocolPacket::LocalAgentMessage { id: connected_id.to_string() }).unwrap();
+    handles.helper.expect_state(|state| matches!(&state.connection_state, ConnectionState::Connected { .. }));
+
+    // The user picks a profile with another server and another NetShield level.
+    // The app sends both in one update.
+    let (peer_2_socket, peer_2_info) = create_udp_peer(2);
+    handles.helper.connection.update(ConfigUpdate {
+        peers: Some(vec![peer_2_info]),
+        settings: Some(LocalAgentSettings {
+            netshield_level: Some(NetshieldLevel::MalwareFilter),
+            ..Default::default()
+        }),
+        tun: None,
+    });
+
+    // Client connects to the new server, and pvpnclient reports the new level.
+    let (handshake, _) = handles.helper.recv_udp(&peer_2_socket).unwrap();
+    assert!(matches!(handshake, DummyProtocolPacket::Handshake(_, _)));
+    let requested = handles.script.get_settings().unwrap().session_settings;
+    assert_eq!(requested.netshield_level, Some(pvpnclient::NetshieldLevel::MalwareFilter));
+
+    handles.helper.connection.disconnect_and_wait();
+}

@@ -17,11 +17,17 @@
 
 mod local_agent_handler_tests;
 mod network_recovery_handler_tests;
+#[cfg(feature = "unix")]
+mod pcap_stream_tests;
 #[cfg(feature = "mio")]
 mod poll_timer_tests;
 #[cfg(feature = "unix")]
 mod socket_protector_tests;
+#[cfg(feature = "unix")]
+mod tcp_stream_tests;
 mod time_tests;
+#[cfg(feature = "apple")]
+mod tun_apple_tests;
 #[cfg(feature = "unix")]
 mod tun_stream_tests;
 #[cfg(feature = "mio")]

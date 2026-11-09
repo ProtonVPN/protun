@@ -37,3 +37,7 @@ mod certificate_duration_tests;
 #[cfg(feature = "local-agent")]
 #[cfg(feature = "real-connection-tests")]
 mod real_connection_tests;
+
+#[cfg(feature = "unix")]
+#[cfg(feature = "local-agent")]
+mod unix_connection_tests;

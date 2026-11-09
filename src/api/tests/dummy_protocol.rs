@@ -21,6 +21,7 @@ use pvpnclient::{Action, ActionKind, Deadline, Settings, StreamId, TunnelInfo};
 #[cfg(feature = "local-agent")]
 use pvpnclient::{LocalAgentAction, LocalAgentMessage};
 use pvpnclient::action::OpenStream;
+use pvpnclient::os_interface::error::SystemError;
 use pvpnclient::os_interface::time::{FromDuration, Instant, SinceUnixEpoch, SystemTime};
 use pvpnclient::peer::{Peer, PeerAddr};
 use pvpnclient::vpn::{VpnProtocol, WireguardPrivateKey};
@@ -37,8 +38,14 @@ use super::test_clocks::{TestMonotonicClock, TestRealtimeClock};
 /// - when server responds with [DummyProtocolPacket::HandshakeResponse] connection is established
 /// - when client receives [DummyProtocolPacket::Data] from server it passes it to TUN and vice versa
 /// - on socket error or removing connected peer client will find another configuration (ip, protocol, port) to connect to
+/// - when server closes a TCP connection client handles it like a socket error, as pvpnclient does
+/// - on network unreachable error client closes its socket and waits for a network change, as pvpnclient does
+/// - on network change client closes its socket and connects again, as pvpnclient does to leave the old network
+/// - while packet capture is enabled client also writes every [DummyProtocolPacket::Data] it passes on to the PCAP stream
+/// - client counts the bytes of [DummyProtocolPacket::Data] it passes on in each direction and reports them as tunnel stats
 /// - in [PvpnClientMode::LocalAgent] server can push [DummyProtocolPacket::LocalAgentMessage]
 ///     with ID which will make message with that ID available via pull_local_agent.
+/// - in [PvpnClientMode::LocalAgent] client writes the key, certificate and API session that the app has to store
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub(crate) enum DummyProtocolPacket {
@@ -134,6 +141,8 @@ pub(crate) struct DummyPvpnClient {
     next_stream_id: i32,
     connection_state: DummyConnectionState,
     failed_connections: Vec<ConnectionInfo>,
+    packet_capture_enabled: bool,
+    stats: TunnelStats,
     #[cfg(feature = "local-agent")]
     local_agent_script: DummyLocalAgentScript,
 }
@@ -145,16 +154,24 @@ impl DummyPvpnClient {
         #[cfg(feature = "local-agent")]
         local_agent_script: DummyLocalAgentScript,
     ) -> Self {
+        let actions = match &mode {
+            #[cfg(feature = "local-agent")]
+            PvpnClientMode::LocalAgent { private_key: None, .. } =>
+                VecDeque::from([Action::mock_write(StreamId::PRIVKEY_STREAM_ID, GENERATED_PRIVATE_KEY.to_vec())]),
+            _ => VecDeque::new(),
+        };
         Self {
             mode,
             monotonic_clock,
             realtime_clock,
             peers: Vec::new(),
-            actions: VecDeque::new(),
+            actions,
             current_connection: None,
             next_stream_id: 1,
             connection_state: DummyConnectionState::Disconnected,
             failed_connections: Vec::new(),
+            packet_capture_enabled: false,
+            stats: TunnelStats::default(),
             #[cfg(feature = "local-agent")]
             local_agent_script,
         }
@@ -290,12 +307,17 @@ impl PvpnClient for DummyPvpnClient {
                         if let Some(current_stream_id) = peer_stream_id {
                             let dst_stream_id = if action_stream_id == StreamId::TUN_STREAM_ID {
                                 // Pass data to server
+                                self.stats.tx += data.len() as u64;
                                 current_stream_id.clone()
                             } else {
                                 // Pass data to TUN
+                                self.stats.rx += data.len() as u64;
                                 StreamId::TUN_STREAM_ID.clone()
                             };
                             self.actions.push_back(Action::mock_write(dst_stream_id, data.clone()));
+                            if self.packet_capture_enabled {
+                                self.actions.push_back(Action::mock_write(StreamId::PCAP_STREAM_ID, data.clone()));
+                            }
                         }
                     },
                     DummyProtocolPacket::HandshakeResponse => {
@@ -314,7 +336,14 @@ impl PvpnClient for DummyPvpnClient {
                     },
                 }
             },
-            ActionKind::Error(_) => {
+            ActionKind::Error(SystemError::NetworkUnreachable | SystemError::HostUnreachable) => {
+                // simulate pvpnclient waiting for a network change after
+                // network gone errors
+                if peer_stream_id == Some(&action_stream_id) {
+                    self.close_current_connection();
+                }
+            },
+            ActionKind::Error(_) | ActionKind::Close => {
                 if let Some((peer_stream_id, _, connection_info)) = &self.current_connection && action_stream_id == peer_stream_id.clone() {
                     self.failed_connections.push(connection_info.clone());
                     self.reset_current_connection();
@@ -364,6 +393,8 @@ impl PvpnClient for DummyPvpnClient {
     }
 
     fn notify_network_change(&mut self) {
+        // simulate pvpnclient opening new sockets when the network changes
+        self.close_current_connection();
         self.maybe_connect()
     }
 
@@ -378,15 +409,15 @@ impl PvpnClient for DummyPvpnClient {
     }
 
     fn get_stats(&mut self) -> Option<TunnelStats> {
-        None
+        matches!(self.connection_state, DummyConnectionState::Connected(_)).then(|| self.stats.clone())
     }
 
     fn monotonic_now(&self) -> Instant {
         Instant::from_duration(self.monotonic_clock.now())
     }
 
-    fn set_packet_capture_enabled(&mut self, _enabled: bool) -> CaptureId {
-        // not supported in tests
+    fn set_packet_capture_enabled(&mut self, enabled: bool) -> CaptureId {
+        self.packet_capture_enabled = enabled;
         StreamId::PCAP_STREAM_ID
     }
 
@@ -404,6 +435,14 @@ impl PvpnClient for DummyPvpnClient {
 
     #[cfg(feature = "local-agent")]
     fn push_local_agent(&mut self, action: LocalAgentAction) {
+        // simulate pvpnclient asking to store refreshed credentials
+        match &action {
+            LocalAgentAction::TriggerCertificateRefresh =>
+                self.actions.push_back(Action::mock_write(StreamId::CERT_STREAM_ID, REFRESHED_CERTIFICATE.to_vec())),
+            LocalAgentAction::ProvideAuthForkSelector(_, _) =>
+                self.actions.push_back(Action::mock_write(StreamId::MUON_AUTH_STREAM_ID, FORKED_API_SESSION.to_vec())),
+            _ => {}
+        }
         self.local_agent_script.inner.lock().unwrap().actions.push(action);
     }
 }
@@ -417,4 +456,8 @@ fn get_peer_addr(p: &Peer) -> PeerAddr {
     }
 }
 
-const GENERATED_PRIVATE_KEY : [u8; 32] = [255u8; 32];
+pub(crate) const GENERATED_PRIVATE_KEY : [u8; 32] = [255u8; 32];
+#[cfg(feature = "local-agent")]
+pub(crate) const REFRESHED_CERTIFICATE : &[u8] = b"refreshed certificate";
+#[cfg(feature = "local-agent")]
+pub(crate) const FORKED_API_SESSION : &[u8] = b"forked api session";
