@@ -139,7 +139,7 @@ internal class ProTunVpnService : VpnService() {
 
                 val vpnAction = requireNotNull(intent.getParcelableExtra<VpnAction>(VPN_ACTION_EXTRA))
                 if (shouldLogIntent)
-                    logger.log(LogLevel.INFO, "vpn action: ${vpnAction.javaClass.simpleName}")
+                    logger.log(LogLevel.INFO, "vpn action: ${vpnAction.logName()}")
                 when (vpnAction) {
                     is VpnAction.Connect -> {
                         manager.connect(vpnAction.config, vpnAction.invalidateRequest, Builder(), socketProtectCallback, eventCallback)
@@ -194,7 +194,7 @@ internal class ProTunVpnService : VpnService() {
                             true
                         } else {
                             logger.log(LogLevel.WARN, "ProTunVpnService received update action without " +
-                                    "active connection ${vpnAction.javaClass.simpleName}")
+                                    "active connection ${vpnAction.logName()}")
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
                             false
@@ -263,6 +263,21 @@ internal class ProTunVpnService : VpnService() {
             @Parcelize data object RequestConnectionStats : Update
             @Parcelize data object RequestLocalAgentStats : Update
             @Parcelize data class InvalidateCertificate(val userId: String) : Update
+        }
+
+        // Class names are obfuscated by R8 in apps, so spell the names out. Intentionally doesn't print contents.
+        fun logName(): String = when (this) {
+            is Connect -> "Connect"
+            Disconnect -> "Disconnect"
+            DebugLog -> "DebugLog"
+            is Update.Interface -> "Update.Interface"
+            is Update.Peers -> "Update.Peers"
+            is Update.PacketCapture -> "Update.PacketCapture"
+            is Update.Settings -> "Update.Settings"
+            is Update.ApiSelector -> "Update.ApiSelector"
+            Update.RequestConnectionStats -> "Update.RequestConnectionStats"
+            Update.RequestLocalAgentStats -> "Update.RequestLocalAgentStats"
+            is Update.InvalidateCertificate -> "Update.InvalidateCertificate"
         }
     }
 
