@@ -19,6 +19,7 @@ use derive_more::Debug;
 use std::{io, net::IpAddr, thread::JoinHandle};
 
 use std::sync::Mutex;
+use crate::api::coordination::Coordination;
 use crate::api::events::{Event, PvpnClientLocalServiceKind};
 use crate::connection::pvpn_connection::{start_pvpn_connection, PvpnDependencies, PvpnMessage, SendPvpnMessage};
 use crate::connection::streams::PollWaker;
@@ -60,13 +61,32 @@ pub struct Connection {
 
 impl Connection {
 
-    /// Helper constructor to be used by platform-specific ones.
+    /// Connection without coordination, for tests.
+    #[cfg(test)]
     pub(crate) fn connect_internal(
         poll_waker: Box<dyn PollWaker + Send + Sync>,
         create_pvpn_dependencies: impl FnOnce(SendPvpnMessage) -> Result<PvpnDependencies, io::Error> + Sync + Send + 'static,
     ) -> Self {
-        let (send_pvpn_message, join_handle) =
-            start_pvpn_connection(poll_waker, create_pvpn_dependencies);
+        Self::connect_coordinated(None, false, poll_waker, create_pvpn_dependencies)
+    }
+
+    /// Like [Connection::connect_internal], with the [Coordination] of the connection. It is used
+    /// only by a [ConnectionMode::LocalAgent] connection, the only one that forks API sessions
+    /// and refreshes certificates itself (`local_agent` tells which one this is). The connection
+    /// thread tells a running certificate refresh of the user about the connection, and waits for
+    /// it to stop before it reads the cache. The caller is not held up.
+    pub(crate) fn connect_coordinated(
+        coordination: Option<&Coordination>,
+        local_agent: bool,
+        poll_waker: Box<dyn PollWaker + Send + Sync>,
+        create_pvpn_dependencies: impl FnOnce(SendPvpnMessage) -> Result<PvpnDependencies, io::Error> + Sync + Send + 'static,
+    ) -> Self {
+        let coordination = coordination.filter(|_| local_agent).cloned();
+        let (send_pvpn_message, join_handle) = start_pvpn_connection(
+            poll_waker,
+            coordination,
+            create_pvpn_dependencies,
+        );
         Self { send_pvpn_message, join_handle: Mutex::new(Some(join_handle)) }
     }
 }
@@ -233,6 +253,10 @@ pub struct InitialConnectionConfig {
     pub pcap_file: Option<PcapFileInfo>,
     pub connection_mode: ConnectionMode,
     pub sni_strategy: SniStrategy,
+    /// Keeps a [ConnectionMode::LocalAgent] connection and certificate refreshes of the same user,
+    /// possibly in another process, from using the API session together. Without it the
+    /// connection doesn't take part in the coordination.
+    pub coordination: Option<Coordination>,
 }
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -267,6 +291,18 @@ pub enum ConnectionMode {
         #[cfg_attr(feature = "uniffi", uniffi(default = None))]
         certificate_duration: Option<CertificateDuration>,
     },
+}
+
+impl ConnectionMode {
+    /// Only a local agent connection forks API sessions and refreshes certificates, so only it
+    /// has to be coordinated with certificate refreshes outside of the connection.
+    pub(crate) fn is_local_agent(&self) -> bool {
+        match self {
+            ConnectionMode::NoLocalAgent { .. } => false,
+            #[cfg(feature = "local-agent")]
+            ConnectionMode::LocalAgent { .. } => true,
+        }
+    }
 }
 
 /// A lifetime to ask the API for when requesting a client certificate.

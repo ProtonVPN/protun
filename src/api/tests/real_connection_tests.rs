@@ -99,6 +99,7 @@ fn no_local_agent_connection() {
         pcap_file: None,
         connection_mode: NoLocalAgent { wg_private_key: None },
         sni_strategy: SniStrategy::Random,
+        coordination: None,
     };
     connection_test_template(config, None, |connection, receiver, fork_config| {
         await_state(&receiver, &connection, &fork_config, |state| match &state.connection_state {

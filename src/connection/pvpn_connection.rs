@@ -16,6 +16,7 @@
 // along with ProtonVPN.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::{io, net::SocketAddr, sync::{Arc, mpsc}, thread::{self, JoinHandle}};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::cmp::min;
 use std::io::ErrorKind;
 use std::time::Duration;
@@ -37,6 +38,8 @@ use crate::{
 };
 use crate::api::connection::{PersistentCache, ConnectionMode, ConnectivityEvent, EventCallback, PcapFileInfo, StateChangedCallback, IpAddress, CacheKey, ConfigUpdate, SniStrategy};
 use crate::api::events::{CaptureStopReason, Event};
+use crate::api::coordination::Coordination;
+use crate::coordination::connection_starting;
 use crate::api::state::{ConnectionState, InterfaceError, PeerConnectionWaitReason, VpnState};
 use crate::connection::network_recovery_handler::NetworkRecoveryHandler;
 use crate::connection::pcap_stream::PcapStream;
@@ -105,21 +108,42 @@ pub(crate) type SendPvpnMessage = Arc<dyn Fn(PvpnMessage) + Send + Sync + 'stati
 ///
 /// [create_pvpn_dependencies] factory that builds the connection dependencies (streams,
 /// client), executed in connection thread.
+///
+/// [coordination] keeps certificate refreshes outside of the connection away: the thread counts
+/// the connection as active until it exits, and waits (briefly) for a running refresh to stop
+/// before it reads the cache, unless the connection is told to disconnect meanwhile. [None] for a
+/// connection that isn't coordinated with them.
 pub(crate) fn start_pvpn_connection(
     poll_waker: Box<dyn PollWaker + Send + Sync>,
+    coordination: Option<Coordination>,
     create_pvpn_dependencies: impl FnOnce(SendPvpnMessage) -> Result<PvpnDependencies, io::Error> + Sync + Send + 'static,
 ) -> (SendPvpnMessage, JoinHandle<()>) {
     let (message_sender, message_receiver) = mpsc::channel();
-    
+    // Ends the wait for a certificate refresh below: `disconnect_and_wait` shouldn't wait for it.
+    let disconnecting = Arc::new(AtomicBool::new(false));
+
     // Message sender will interrupt the poll to make sure the message is handled in a timely manner.
-    let send_msg: SendPvpnMessage = Arc::new(move |message| {
-        if message_sender.send(message).is_ok() {
-            poll_waker.wake();
+    let send_msg: SendPvpnMessage = Arc::new({
+        let disconnecting = disconnecting.clone();
+        move |message| {
+            if matches!(message, PvpnMessage::Disconnect) {
+                disconnecting.store(true, Ordering::Relaxed);
+            }
+            if message_sender.send(message).is_ok() {
+                poll_waker.wake();
+            }
         }
     });
     let send_msg_for_streams: SendPvpnMessage = send_msg.clone();
 
     let join_handle = thread::spawn(move || {
+        // Kept until the thread exits, however it does. A refresh in flight is told about the
+        // connection here; the cache is read once it is gone (or after a short limit, or at once if
+        // the connection is told to disconnect: the loop then handles that first).
+        let _active_connection = coordination.as_ref().and_then(connection_starting).inspect(|active_connection| {
+            active_connection.wait_until_idle(|| disconnecting.load(Ordering::Relaxed));
+        });
+
         let dependencies = create_pvpn_dependencies(send_msg_for_streams);
         match dependencies {
             Ok(deps) => {

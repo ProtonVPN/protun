@@ -165,6 +165,8 @@ internal class ConnectionManager(
                         pcapFile = config.packetCaptureInfo?.toUniFFI(),
                         connectionMode = config.mode.toUniFFI(),
                         sniStrategy = config.sniStrategy.toUniFFI(),
+                        // Certificate refreshes outside of the connection aren't used here yet.
+                        coordination = null,
                     ),
                     tunFd = tunFd.detachFd(),
                     stateChangeCallback = stateChangeCallback,

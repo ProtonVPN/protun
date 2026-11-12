@@ -31,6 +31,7 @@ use crate::connection::windows::streams::WindowsStreams;
 use crate::connection::windows::tun_windows::TunStreamWindows;
 use crate::connection::windows::helpers::winsock::Winsock;
 use crate::api::{connection::{Connection, InitialConnectionConfig, StateChangedCallback}};
+use crate::api::coordination::Coordination;
 use crate::api::logger::{init_logger, ClientLogger, LogLevel};
 use crate::connection::pvpn_connection::{PvpnDependencies, SendPvpnMessage};
 use crate::connection::streams::Streams;
@@ -128,7 +129,11 @@ impl WindowsConnection {
         let tun_clone: Arc<WinTunSession> = tun.clone();
         let state_change_callback: Box<dyn StateChangedCallback> =
             Box::new(WindowsStateChangedCallback::new(client_state_change_callback));
-        let connection: Arc<Connection> = Arc::new(Connection::connect_internal(
+        let coordination: Option<Coordination> = connection_config.coordination.clone();
+        let is_local_agent_mode = connection_config.connection_mode.is_local_agent();
+        let connection: Arc<Connection> = Arc::new(Connection::connect_coordinated(
+            coordination.as_ref(),
+            is_local_agent_mode,
             waker.clone(),
             move |send_pvpn_message| {
                 create_pvpn_dependencies(

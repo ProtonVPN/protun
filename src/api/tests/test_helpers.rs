@@ -265,6 +265,7 @@ pub(crate) fn prepare_connection_test_with(
                 network_available,
                 pcap_file,
                 sni_strategy: SniStrategy::Random,
+                coordination: None,
                 connection_mode: ConnectionMode::NoLocalAgent {
                     wg_private_key: Some(WgClientPrivateKey(private_key))
                 },
@@ -427,6 +428,7 @@ pub(crate) fn prepare_local_agent_connection_test(
                 network_available,
                 pcap_file: None,
                 sni_strategy: SniStrategy::Random,
+                coordination: None,
                 connection_mode: ConnectionMode::LocalAgent {
                     user_agent: "protun-test".to_string(),
                     app_version: "android-vpn@0.0.0".to_string(),

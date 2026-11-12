@@ -129,6 +129,7 @@ pub fn parse_ini_config(path: String) -> Result<(ParsedConfig, Option<ParsedFork
         pcap_file,
         connection_mode,
         sni_strategy: SniStrategy::Random,
+        coordination: None,
     };
 
     Ok((ParsedConfig {

@@ -43,7 +43,11 @@ impl Connection {
         cache: Box<dyn PersistentCache>,
     ) -> Self {
         let (poll, waker) = MioStreams::create_mio_poll_with_waker().expect("Failed to create mio poll");
-        Self::connect_internal(
+        let coordination = config.coordination.clone();
+        let local_agent = config.connection_mode.is_local_agent();
+        Self::connect_coordinated(
+            coordination.as_ref(),
+            local_agent,
             Box::new(waker),
             move |_| {
                 create_pvpn_dependencies(
