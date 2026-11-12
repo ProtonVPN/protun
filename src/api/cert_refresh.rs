@@ -88,6 +88,22 @@ impl CertificateManager {
         Arc::new(Self { config, coordinator })
     }
 
+    /// Debug: refreshes the certificate now with the stored session. With `invalidate` the stored
+    /// certificate is removed first, otherwise it stays until a new one is stored. With no usable
+    /// session (a rejected one is removed) returns [CertificateRefreshResult::SessionNeeded].
+    /// With `invalidate`, a refresh that starts but doesn't succeed (e.g. `SessionNeeded`, `Failed`,
+    /// `Cancelled`) leaves no certificate stored; one that doesn't start
+    /// ([CertificateRefreshResult::SkippedConnectionActive]) keeps it.
+    #[cfg_attr(feature = "uniffi", uniffi::method)]
+    pub fn force_refresh(
+        &self,
+        user_id: String,
+        cache: Box<dyn PersistentCache>,
+        invalidate: bool,
+    ) -> CertificateRefreshResult {
+        self.run_with_proton_api(user_id, cache, Trigger::Forced { invalidate })
+    }
+
     /// Opens a new API session from `selector`, always, replacing a stored one, then fetches a
     /// certificate and stores it, along with the key and the session, in `cache`. A key that is
     /// missing from the cache is generated.

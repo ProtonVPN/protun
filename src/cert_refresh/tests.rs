@@ -208,6 +208,15 @@ fn run(api: FakeApi, cache: &Arc<MemoryCache>) -> CertificateRefreshResult {
     refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::Selector(selector("fork")))
 }
 
+fn force(api: FakeApi, cache: &Arc<MemoryCache>, invalidate: bool) -> CertificateRefreshResult {
+    refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::Forced { invalidate })
+}
+
+fn with_certificate(cache: &MemoryCache) {
+    cache.put(CacheKey::PrivateKey, KEY.to_vec());
+    cache.put(CacheKey::Certificate, LocalAgentCertificate::issued(&issued()).unwrap().to_pem());
+}
+
 fn stored_key(cache: &MemoryCache) -> Ed25519PrivateKey {
     Ed25519PrivateKey::from_pem(&cache.get(CacheKey::PrivateKey).expect("a key is stored")).unwrap()
 }
@@ -467,6 +476,71 @@ fn the_manager_skips_the_refresh_while_a_connection_of_the_user_is_active() {
     let result = manager("android-vpn@1.0.0", &dir).feed_selector("user".into(), boxed, selector("fork"));
 
     assert!(matches!(result, CertificateRefreshResult::SkippedConnectionActive), "{result:?}");
+}
+
+#[test]
+fn a_forced_refresh_opens_the_session_from_what_is_stored() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let (api, log) = FakeApi::new(&cache, [Fetch::Issue]);
+
+    let result = force(api, &cache, false);
+
+    assert!(matches!(result, CertificateRefreshResult::Success { .. }), "{result:?}");
+    assert_eq!(log.lock().unwrap().opened_with, [None]);
+}
+
+#[test]
+fn a_forced_refresh_without_a_usable_session_removes_it_and_needs_a_new_one() {
+    let cache = Arc::new(MemoryCache::default());
+    cache.put(CacheKey::ApiSession, SESSION.to_vec());
+    let (mut api, _) = FakeApi::new(&cache, []);
+    api.session_available = false;
+
+    let result = force(api, &cache, false);
+
+    assert!(matches!(result, CertificateRefreshResult::SessionNeeded), "{result:?}");
+    assert!(cache.get(CacheKey::ApiSession).is_none());
+}
+
+#[test]
+fn a_forced_refresh_that_invalidates_removes_the_certificate_first() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let (api, _) = FakeApi::new(&cache, [Fetch::Fail]);
+
+    let result = force(api, &cache, true);
+
+    assert!(matches!(result, CertificateRefreshResult::Failed { .. }), "{result:?}");
+    assert!(cache.get(CacheKey::Certificate).is_none());
+}
+
+#[test]
+fn a_forced_refresh_keeps_the_certificate_until_a_new_one_is_stored() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let stored = cache.get(CacheKey::Certificate).unwrap();
+    let (api, _) = FakeApi::new(&cache, [Fetch::Fail]);
+
+    let result = force(api, &cache, false);
+
+    assert!(matches!(result, CertificateRefreshResult::Failed { .. }), "{result:?}");
+    assert_eq!(cache.get(CacheKey::Certificate).unwrap(), stored);
+}
+
+#[test]
+fn a_selector_does_not_remove_a_stored_session_that_is_not_the_one_in_use() {
+    // A fork that is refused leaves the stored session alone: only the stored one is removed
+    // when it is the one that was rejected.
+    let cache = Arc::new(MemoryCache::default());
+    cache.put(CacheKey::ApiSession, SESSION.to_vec());
+    let (mut api, _) = FakeApi::new(&cache, []);
+    api.session_available = false;
+
+    let result = run(api, &cache);
+
+    assert!(matches!(result, CertificateRefreshResult::SessionNeeded), "{result:?}");
+    assert_eq!(cache.get(CacheKey::ApiSession).unwrap(), SESSION);
 }
 
 /// Takes the refresh lock, but fails to look for a connection once `checks_ok` checks have passed.

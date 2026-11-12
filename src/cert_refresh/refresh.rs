@@ -36,6 +36,9 @@ use crate::coordination::{begin_refresh, Begin, LONGEST_REFRESH, POLL_INTERVAL};
 pub(crate) enum Trigger {
     /// The app fed a selector: a new session is always forked from it, replacing the stored one.
     Selector(ForkSelectorInfo),
+    /// A refresh now with the stored session. The certificate is removed first if `invalidate`,
+    /// otherwise it stays until a new one is stored.
+    Forced { invalidate: bool },
 }
 
 /// The Proton API part of a refresh, replaced by a fake in tests.
@@ -159,10 +162,25 @@ async fn refresh(mut api: impl CertificateApi, cache: &dyn PersistentCache, trig
     let mut key = load_or_create_key(cache);
 
     // 2. The API session: forked from the selector, or the stored one.
-    let Trigger::Selector(selector) = trigger;
-    match api.open_session(Some(selector)).await {
+    let fork_selector = match trigger {
+        Trigger::Selector(selector) => Some(selector),
+        Trigger::Forced { invalidate } => {
+            if invalidate {
+                cache.remove(CacheKey::Certificate);
+            }
+            None
+        }
+    };
+    let forked = fork_selector.is_some();
+    match api.open_session(fork_selector).await {
         Ok(()) => {}
-        Err(SessionFailure::Needed) => return CertificateRefreshResult::SessionNeeded,
+        Err(SessionFailure::Needed) => {
+            // Stored session was rejected. Remove it from cache.
+            if !forked {
+                cache.remove(CacheKey::ApiSession);
+            }
+            return CertificateRefreshResult::SessionNeeded;
+        }
         Err(SessionFailure::Failed { error, retryable }) => {
             return CertificateRefreshResult::Failed { error, retryable };
         }
