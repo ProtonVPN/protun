@@ -21,3 +21,6 @@ pub(crate) mod windows;
 pub(crate) mod common;
 pub(crate) mod hash;
 pub(crate) mod vector;
+
+#[cfg(any(feature = "local-agent", feature = "test_utils"))]
+pub(crate) mod muon_os;
