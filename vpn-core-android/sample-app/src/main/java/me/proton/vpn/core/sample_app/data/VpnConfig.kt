@@ -75,9 +75,9 @@ data class VpnConfig(
             sniStrategy = SniStrategy.Random,
             mode = if (localAgentMode) {
                 ConnectionMode.LocalAgent(
-                    userId = "id:$username",
-                    userAgent = "ProtonVPN/5.17.62.8 (Android 14; google sdk_gphone64_x86_64)",
-                    appVersion = "android-vpn@5.17.62.0",
+                    userId = sampleUserId(username),
+                    userAgent = SAMPLE_USER_AGENT,
+                    appVersion = SAMPLE_APP_VERSION,
                     certificateDurationMinutes = null,
                     settings = LocalAgentSettings(
                         splitTcp = true,
@@ -94,3 +94,7 @@ data class VpnConfig(
         )
     }
 }
+const val SAMPLE_USER_AGENT = "ProtonVPN/5.17.62.8 (Android 14; google sdk_gphone64_x86_64)"
+const val SAMPLE_APP_VERSION = "android-vpn@5.17.62.0"
+
+fun sampleUserId(username: String) = "id:$username"

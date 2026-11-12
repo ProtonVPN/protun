@@ -25,7 +25,10 @@ import me.proton.vpn.core.sample_app.AppSystemEventHandler
 import me.proton.vpn.core.sample_app.VpnNotificationFactory
 import me.proton.vpn.core.sample_app.data.ConfigStore
 import me.proton.vpn.core.api.Logger
+import me.proton.vpn.core.api.CertificateRefreshConfig
 import me.proton.vpn.core.api.ProtonVpnCore
+import me.proton.vpn.core.sample_app.data.SAMPLE_APP_VERSION
+import me.proton.vpn.core.sample_app.data.SAMPLE_USER_AGENT
 import me.proton.vpn.core.api.Dependencies
 import dagger.Module
 import dagger.Provides
@@ -54,7 +57,12 @@ object AppModule {
         mainScope: CoroutineScope,
         configStore: ConfigStore,
         logger: VpnLogger,
-    ): ProtonVpnCore = ProtonVpnCore.create(appContext, logger, persistentCacheCipher = null) { vpn ->
+    ): ProtonVpnCore = ProtonVpnCore.create(
+        appContext,
+        logger,
+        persistentCacheCipher = null,
+        certificateRefreshConfig = CertificateRefreshConfig(SAMPLE_USER_AGENT, SAMPLE_APP_VERSION),
+    ) { vpn ->
         Dependencies(
             notificationFactory =
                 VpnNotificationFactory(appContext, mainScope, vpn.connectionManager),

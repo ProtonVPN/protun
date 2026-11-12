@@ -277,6 +277,22 @@ fun MainScreen(
                         }
                     }
                 }
+                if (isLocalAgentMode) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { viewModel.refreshCertificate(user, password) },
+                            modifier = Modifier.weight(1f).padding(end = 4.dp)
+                        ) {
+                            Text("Refresh certificate")
+                        }
+                        Button(
+                            onClick = { viewModel.forceCertificateRefresh(user) },
+                            modifier = Modifier.weight(1f).padding(start = 4.dp)
+                        ) {
+                            Text("Force refresh")
+                        }
+                    }
+                }
             }
         }
     }

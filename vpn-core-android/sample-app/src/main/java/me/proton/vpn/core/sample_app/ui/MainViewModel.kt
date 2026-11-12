@@ -33,7 +33,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import me.proton.vpn.core.api.ForkSelectorInfo
 import me.proton.vpn.core.api.PeerConnection
+import me.proton.vpn.core.api.ProtonVpnCore
 import me.proton.vpn.core.api.ProtonVpnConnectionManager
 import me.proton.vpn.core.api.VpnConnectionEvent
 import me.proton.vpn.core.api.VpnConnectionState
@@ -41,6 +43,7 @@ import me.proton.vpn.core.api.VpnErrorEvent
 import me.proton.vpn.core.internal.toCoreApi
 import me.proton.vpn.core.sample_app.data.ConfigStore
 import me.proton.vpn.core.sample_app.data.VpnConfig
+import me.proton.vpn.core.sample_app.data.sampleUserId
 import me.proton.vpn.core.sample_app.ui.Event.ShowMessage
 import uniffi.protun.MuonEnv
 import uniffi.protun.getSessionForkSelector
@@ -48,11 +51,16 @@ import javax.inject.Inject
 
 private const val APP_VERSION = "android-vpn@5.17.62.0"
 
+private data class Credentials(val username: String, val password: String)
+
 @HiltViewModel
 class MainViewModel @Inject constructor(
     private val connectionManager: ProtonVpnConnectionManager,
     private val configStore: ConfigStore,
+    core: ProtonVpnCore,
 ) : ViewModel() {
+
+    private val certificates = requireNotNull(core.certificates) { "certificate refreshes are configured in AppModule" }
 
     val lastConfig = configStore.data
     val events = MutableSharedFlow<Event>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -130,6 +138,14 @@ class MainViewModel @Inject constructor(
             }
         }.launchIn(viewModelScope)
 
+        // Background refreshes found no usable session: answer with a selector for the last user.
+        viewModelScope.launch {
+            for (request in certificates.forkSelectorRequests) {
+                val credentials = lastCredentials()?.takeIf { sampleUserId(it.username) == request.userId }
+                if (credentials != null) feedSelector(credentials)
+            }
+        }
+
         // Connection stats updates will come every 1s when state is Connected
 //        connectionManager.connectionStats.onEach {
 //            println("Connection stats: $it")
@@ -161,20 +177,42 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { events.emit(Event.ShowMessage(message)) }
     }
 
-    private suspend fun updateApiSelector() {
-        configStore.data.first()?.let {
-            val selector = viewModelScope.async(Dispatchers.IO) {
-                getSessionForkSelector(
-                    app = APP_VERSION,
-                    user = it.username,
-                    pass = it.password,
-                    child = APP_VERSION,
-                    muonEnv = MuonEnv.Prod
-                ).toCoreApi()
-            }
-            connectionManager.updateApiSelector(selector.await())
+    /** Like a login: fetches a certificate before connecting. */
+    fun refreshCertificate(username: String, password: String) {
+        viewModelScope.launch {
+            val result = feedSelector(Credentials(username, password))
+            events.emit(ShowMessage("Certificate refresh: $result"))
         }
     }
+
+    fun forceCertificateRefresh(username: String) {
+        viewModelScope.launch {
+            val result = certificates.forceRefresh(sampleUserId(username))
+            events.emit(ShowMessage("Forced certificate refresh: $result"))
+        }
+    }
+
+    // One way to feed a selector: to the connection of the user if there is one, otherwise it
+    // refreshes the certificate outside of the connection.
+    private suspend fun updateApiSelector() {
+        lastCredentials()?.let { feedSelector(it) }
+    }
+
+    private suspend fun lastCredentials() = configStore.data.first()?.let { Credentials(it.username, it.password) }
+
+    private suspend fun feedSelector(credentials: Credentials) =
+        certificates.feedSelector(sampleUserId(credentials.username), forkSelector(credentials))
+
+    private suspend fun forkSelector(credentials: Credentials): ForkSelectorInfo =
+        viewModelScope.async(Dispatchers.IO) {
+            getSessionForkSelector(
+                app = APP_VERSION,
+                user = credentials.username,
+                pass = credentials.password,
+                child = APP_VERSION,
+                muonEnv = MuonEnv.Prod
+            ).toCoreApi()
+        }.await()
 }
 
 enum class ButtonType {
