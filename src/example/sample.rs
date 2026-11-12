@@ -17,7 +17,9 @@
 
 use crate::binary_blob_file::BinaryBlobFile;
 use log::info;
-use protun::api::connection::{CacheKey, Connection, IpAddress, PersistentCache};
+use protun::api::cert_refresh::{CertificateManager, CertificateRefreshConfig};
+use protun::api::coordination::{Coordination, Coordinator};
+use protun::api::connection::{CacheKey, Connection, ConnectionMode, IpAddress, PersistentCache};
 use protun::api::events::{ErrorEvent, Event};
 use protun::api::logger::{init_logger, ClientLogger, LogLevel};
 use std::net::SocketAddr;
@@ -135,9 +137,46 @@ impl PersistentCache for Cache {
     }
 }
 
+/// Where the sample keeps the lock files that keep a refresh and a connection apart.
+const COORDINATION_DIR: &str = "./protun_coordination";
+const USER_ID: &str = "sample";
+
+/// Fetches a certificate without connecting, as an app would after login, and stores it in the
+/// cache, so that a connection started afterwards finds it. Needs `[fork]` in the config.
+fn refresh_certificate(config: &ParsedConfig, fork_config: Option<&protun::api::test_utils::test_config_parser::ParsedForkConfig>, cache: Box<Cache>) {
+    let ConnectionMode::LocalAgent { user_agent, app_version, muon_env, certificate_duration, .. } =
+        &config.initial_connection_config.connection_mode
+    else {
+        println!("--refresh-cert needs a local agent configuration");
+        return;
+    };
+    let Some(fork_config) = fork_config else {
+        println!("--refresh-cert needs a [fork] section in the config");
+        return;
+    };
+    let selector = get_session_fork_selector(
+        &fork_config.app_version,
+        &fork_config.username,
+        &fork_config.password,
+        &fork_config.child,
+        fork_config.muon_env.clone(),
+    );
+    let manager = CertificateManager::new(
+        CertificateRefreshConfig {
+            user_agent: user_agent.clone(),
+            app_version: app_version.clone(),
+            muon_env: muon_env.clone(),
+            certificate_duration: *certificate_duration,
+        },
+        Coordinator::file_based(COORDINATION_DIR.to_string()),
+    );
+    println!("{:?}", manager.feed_selector(USER_ID.to_string(), cache, selector));
+}
+
 fn main()  {
     let args: Vec<String> = std::env::args().collect();
-    let config_path = args.get(1).cloned().unwrap_or("./config.ini".to_string());
+    let refresh_cert = args.iter().any(|arg| arg == "--refresh-cert");
+    let config_path = args.iter().skip(1).find(|arg| !arg.starts_with("--")).cloned().unwrap_or("./config.ini".to_string());
     if !Path::new(&config_path).exists() {
         println!("Config file not found: {}", config_path);
         return;
@@ -154,7 +193,13 @@ fn main()  {
         "./protun_muon"
     ));
 
-    let (config, fork_config) = parse_ini_config(config_path).unwrap();
+    let (mut config, fork_config) = parse_ini_config(config_path).unwrap();
+    if refresh_cert {
+        refresh_certificate(&config, fork_config.as_ref(), cache);
+        return;
+    }
+    config.initial_connection_config.coordination =
+        Some(Coordination { coordinator: Coordinator::file_based(COORDINATION_DIR.to_string()), user_id: USER_ID.to_string() });
     let (state_channel_sender, state_channel_receiver) = std::sync::mpsc::channel();
     let (event_channel_sender, event_channel_receiver) = std::sync::mpsc::channel();
 
