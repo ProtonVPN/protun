@@ -22,6 +22,7 @@ package me.proton.vpn.core.internal
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.annotation.VisibleForTesting
+import me.proton.vpn.core.api.CertificateRefreshConfig
 import me.proton.vpn.core.api.ForegroundServiceNotificationFactory
 import me.proton.vpn.core.api.Logger
 import me.proton.vpn.core.api.SystemEventHandler
@@ -30,8 +31,10 @@ import me.proton.vpn.core.service.usecases.EstablishTun
 import me.proton.vpn.core.service.usecases.EstablishTunImpl
 import me.proton.vpn.core.service.usecases.NetworkObserver
 import uniffi.protun.ClientLogger
+import uniffi.protun.Coordinator
 import uniffi.protun.LogLevel
 import uniffi.protun.initLogger
+import java.io.File
 
 fun interface WallClockMs {
     operator fun invoke(): Long
@@ -51,6 +54,7 @@ internal object DependencyContainer {
     private var _wallClockMs: WallClockMs? = null
     private var _nativeLogLevel: LogLevel? = null
     private var _cache: PersistentCacheStorage? = null
+    private var _certificateRefreshConfig: CertificateRefreshConfig? = null
 
     // Use lazy field to get synchronized initialization of native logger.
     private val nativeLogger by lazy {
@@ -71,6 +75,7 @@ internal object DependencyContainer {
         wallClockMs: WallClockMs = WallClockMs { System.currentTimeMillis() },
         nativeLogLevel: LogLevel?,
         cache: PersistentCacheStorage? = null,
+        certificateRefreshConfig: CertificateRefreshConfig? = null,
     ) {
         _appContext = context.applicationContext
         _logger = logger
@@ -79,6 +84,7 @@ internal object DependencyContainer {
         _wallClockMs = wallClockMs
         _nativeLogLevel = nativeLogLevel
         _cache = cache
+        _certificateRefreshConfig = certificateRefreshConfig
     }
 
     fun ensureNativeLogInitialized() {
@@ -107,14 +113,45 @@ internal object DependencyContainer {
         EstablishTunImpl()
     }
 
-    val connectionManager: ConnectionManager by lazy {
+    private val connectionManagerLazy = lazy {
         ConnectionManager(
             networkObserver = networkObserver,
             establishTun = establishTun,
             wallClockMs = wallClockMs,
             logger = logger,
             cache = cache,
+            coordinator = coordinator,
         )
+    }
+
+    val connectionManager: ConnectionManager by connectionManagerLazy
+
+    /**
+     * Keeps local agent connections and certificate refreshes of a user apart. File based, so that
+     * it would keep working with the VPN service in another process.
+     */
+    val coordinator: Coordinator by lazy {
+        Coordinator.fileBased(File(appContext.noBackupFilesDir, "vpn-core-coordination").path)
+    }
+
+    /** Null if the app didn't configure certificate refreshes. */
+    val certificates: CertificateManagerImpl? by lazy {
+        _certificateRefreshConfig?.let { config ->
+            // Refreshes run outside of the VPN service (e.g. in a background job), log them too.
+            ensureNativeLogInitialized()
+            CertificateManagerImpl(
+                protunCertificates = ProtunCertificatesImpl(
+                    uniffi.protun.CertificateManager(config.toUniFFI(), coordinator, config.refreshPolicy.toUniFFI(logger)),
+                    cache,
+                ),
+                // Only a connection manager that exists can have an active connection.
+                connections = ServiceLocalAgentConnections {
+                    // Checked before reading it: reading creates it, e.g. in a background job.
+                    if (connectionManagerLazy.isInitialized()) connectionManager else null
+                },
+                logger = logger,
+            )
+        }
     }
 
     val appContext: Context get() =

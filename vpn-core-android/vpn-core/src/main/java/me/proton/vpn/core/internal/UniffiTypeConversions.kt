@@ -22,6 +22,9 @@ package me.proton.vpn.core.internal
 import me.proton.vpn.core.api.AgentConnectionInfo
 import me.proton.vpn.core.api.AgentConnectionWaitReason
 import me.proton.vpn.core.api.ApiEndpoint
+import me.proton.vpn.core.api.CertificateRefreshConfig
+import me.proton.vpn.core.api.CertificateRefreshPolicy
+import me.proton.vpn.core.api.CertificateRefreshResult
 import me.proton.vpn.core.api.ConnectionMode
 import me.proton.vpn.core.api.ConnectionStats
 import me.proton.vpn.core.api.Cookie
@@ -39,6 +42,7 @@ import me.proton.vpn.core.api.Peer
 import me.proton.vpn.core.api.PeerConnection
 import me.proton.vpn.core.api.LocalAgentSettings
 import me.proton.vpn.core.api.LocationCoordinates
+import me.proton.vpn.core.api.Logger
 import me.proton.vpn.core.api.PeerConnectionWaitReason
 import me.proton.vpn.core.api.Restriction
 import me.proton.vpn.core.api.SniStrategy
@@ -56,6 +60,7 @@ import uniffi.protun.Event
 import uniffi.protun.FileWriteMode
 import me.proton.vpn.core.api.MuonEnv
 import uniffi.protun.CertificateDuration
+import uniffi.protun.LogLevel
 import uniffi.protun.PcapFile
 import uniffi.protun.PcapFileInfo
 import uniffi.protun.PeerConnectionInfo
@@ -287,7 +292,7 @@ fun Event.toCoreApi(): VpnConnectionEvent? = when (this) {
     is Event.LocalAgentError -> VpnConnectionEvent.Error(error.toCoreApi())
 }
 
-private fun ErrorEvent.toCoreApi(): VpnErrorEvent = when (this) {
+internal fun ErrorEvent.toCoreApi(): VpnErrorEvent = when (this) {
     ErrorEvent.ForkSelectorNeeded -> VpnErrorEvent.ForkSelectorNeeded
     is ErrorEvent.ApiError -> VpnErrorEvent.ApiError(endpoint.toCoreApi(), httpCode, protonCode, message, refreshTokenInvalid)
     is ErrorEvent.LocalAgentSettingPolicyRefused -> VpnErrorEvent.LocalAgentSettingPolicyRefused(setting.toCoreApi())
@@ -315,3 +320,31 @@ fun uniffi.protun.ForkSelectorInfo.toCoreApi() = ForkSelectorInfo(
 
 @OptIn(ExperimentalEncodingApi::class)
 fun String.decodeBase64(): ByteArray = Base64.decode(this)
+fun CertificateRefreshConfig.toUniFFI() = uniffi.protun.CertificateRefreshConfig(
+    userAgent = userAgent,
+    appVersion = appVersion,
+    muonEnv = muonEnv.toUniFFI(),
+    certificateDuration = certificateDurationMinutes?.let { CertificateDuration.Minutes(it) },
+)
+
+/** protun asks it on its threads; an app policy that fails doesn't stop refreshes. */
+fun CertificateRefreshPolicy.toUniFFI(logger: Logger) = object : uniffi.protun.RefreshPolicy {
+    override fun shouldScheduleRefresh(userId: String): Boolean =
+        runCatching { this@toUniFFI.shouldScheduleRefresh(userId) }
+            .onFailure { logger.log(LogLevel.ERROR, "certificate refresh policy failed, scheduling: $it") }
+            .getOrDefault(true)
+}
+
+fun uniffi.protun.CertificateRefreshResult.toCoreApi(): CertificateRefreshResult = when (this) {
+    is uniffi.protun.CertificateRefreshResult.Success ->
+        CertificateRefreshResult.Success(refreshAt.epochSecondsToDate(), expiresAt.epochSecondsToDate())
+    is uniffi.protun.CertificateRefreshResult.NotDue -> CertificateRefreshResult.NotDue
+    uniffi.protun.CertificateRefreshResult.Disabled -> CertificateRefreshResult.Disabled
+    uniffi.protun.CertificateRefreshResult.Cancelled -> CertificateRefreshResult.Cancelled
+    uniffi.protun.CertificateRefreshResult.SkippedConnectionActive -> CertificateRefreshResult.SkippedConnectionActive
+    uniffi.protun.CertificateRefreshResult.SessionNeeded -> CertificateRefreshResult.SessionNeeded
+    is uniffi.protun.CertificateRefreshResult.Failed -> CertificateRefreshResult.Failed(error.toCoreApi(), retryable)
+}
+
+/** Seconds since the Unix epoch, as protun gives times. */
+internal fun ULong.epochSecondsToDate() = java.util.Date(toLong().coerceIn(0, Long.MAX_VALUE / 1000) * 1000)

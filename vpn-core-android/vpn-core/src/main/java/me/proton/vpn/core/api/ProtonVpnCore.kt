@@ -46,6 +46,9 @@ import uniffi.protun.LogLevel
 interface ProtonVpnCore {
     val connectionManager: ProtonVpnConnectionManager
 
+    /** Manages refreshing certificates outside of the connection, null when [CertificateRefreshConfig] is not provided. */
+    val certificates: CertificateManager?
+
     /**
      * Clears persistent data cached for recent VPN session.
      * @param userId User ID to clear cache for.
@@ -72,6 +75,7 @@ interface ProtonVpnCore {
          * @param includeNativeLogs Whether to include logs from the rust layer. Set it to false if
          *    you already handle rust `log::set_logger` in the app.
          * @param nativeLogLevel Minimum log level for native logs
+         * @param certificateRefreshConfig Enables [ProtonVpnCore.certificates].
          * @param initDependencies Function to provide dependencies (see [Dependencies])
          *    that need to be implemented by consumers. Makes [ProtonVpnCore] instance available for
          *    dependencies that need it.
@@ -84,6 +88,7 @@ interface ProtonVpnCore {
             persistentCacheCipher: PersistentCacheCipher?,
             includeNativeLogs: Boolean = true,
             nativeLogLevel: LogLevel = LogLevel.INFO,
+            certificateRefreshConfig: CertificateRefreshConfig? = null,
             initDependencies: (ProtonVpnCore) -> Dependencies,
         ): ProtonVpnCore {
             val appContext = context.applicationContext
@@ -103,6 +108,7 @@ interface ProtonVpnCore {
                 systemEventHandler = dependencies.systemEventHandler,
                 nativeLogLevel = nativeLogLevel.takeIf { includeNativeLogs },
                 cache = PersistentCacheStorage(persistentCacheCipher, logger, appContext),
+                certificateRefreshConfig = certificateRefreshConfig,
             )
 
             return vpn
@@ -113,6 +119,8 @@ interface ProtonVpnCore {
 internal class ProtonVpnCoreImpl(
     override val connectionManager: ProtonVpnConnectionManager,
 ) : ProtonVpnCore {
+
+    override val certificates: CertificateManager? get() = DependencyContainer.certificates
 
     override suspend fun clearCache(userId: String) {
         DependencyContainer.cache.clearAll(userId)

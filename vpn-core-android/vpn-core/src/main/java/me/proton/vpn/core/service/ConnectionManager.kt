@@ -46,6 +46,8 @@ import me.proton.vpn.core.service.usecases.NetworkObserver
 import uniffi.protun.CacheKey
 import uniffi.protun.ConfigUpdate
 import uniffi.protun.Connection
+import uniffi.protun.Coordination
+import uniffi.protun.Coordinator
 import uniffi.protun.ConnectionState
 import uniffi.protun.EventCallback
 import uniffi.protun.InitialConnectionConfig
@@ -62,6 +64,7 @@ internal class ConnectionManager(
     private val wallClockMs: WallClockMs,
     private val logger: Logger,
     private val cache: PersistentCacheStorage,
+    private val coordinator: Coordinator,
 ) {
     data class ActiveConnection(
         val connection: Connection,
@@ -79,6 +82,8 @@ internal class ConnectionManager(
     }
 
     private lateinit var serviceScope: CoroutineScope
+    // Read from other threads to route fork selectors (see CertificateManagerImpl).
+    @Volatile
     var activeConnection: ActiveConnection? = null
         private set
 
@@ -165,8 +170,8 @@ internal class ConnectionManager(
                         pcapFile = config.packetCaptureInfo?.toUniFFI(),
                         connectionMode = config.mode.toUniFFI(),
                         sniStrategy = config.sniStrategy.toUniFFI(),
-                        // Certificate refreshes outside of the connection aren't used here yet.
-                        coordination = null,
+                        // Only and all local agent connections have a user and need coordination.
+                        coordination = newUserId?.let { Coordination(coordinator, it) },
                     ),
                     tunFd = tunFd.detachFd(),
                     stateChangeCallback = stateChangeCallback,
@@ -202,8 +207,10 @@ internal class ConnectionManager(
     }
 
     fun clearConnection(endState: VpnConnectionState = VpnConnectionState.Disconnected()) {
-        activeConnection?.clear()
+        val ended = activeConnection
+        // Unpublished first: other threads route fork selectors to it, and it's destroyed below.
         activeConnection = null
+        ended?.clear()
         state.value = VpnState(InterfaceState.Down(null), endState, null, null)
     }
 
