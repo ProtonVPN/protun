@@ -18,7 +18,8 @@ itertools = "0.15.0"
 libc = { version = "0.2.189", optional = true }
 log = "0.4.29"
 mio = { version = "1.2.3", features = ["net", "os-poll", "os-ext"], optional = true }
-pvpnclient = { version = "~5.5.1", registry = "proton" }
+pvpnclient = { version = "~5.6.0", registry = "proton" }
+proton-vpn-rcrl = { version = "2", registry = "proton", optional = true }
 rustls-pki-types = { version = "1.14", optional = true, default-features = false }
 socket2 = { version = "0.6.5", optional = true }
 uniffi = { version = "0.31.0", features = ["cli"], optional = true } # 0.31.0 is the highest uniffi version supported for C#: https://github.com/NordSecurity/uniffi-bindgen-cs
@@ -65,7 +66,7 @@ serde = { version = "1.0", features = ["derive"] }
 env_logger = "0.11.5"
 test-log = "0.2.18"
 rand = "0.10"
-pvpnclient = { version = "~5.5.1", registry = "proton", features = ["testing", "local-agent"] }
+pvpnclient = { version = "~5.6.0", registry = "proton", features = ["testing", "local-agent"] }
 protun = { path = ".", features = ["test_utils"] }
 
 [features]
@@ -77,7 +78,7 @@ linux = ["unix"]
 windows = ["local-agent", "dep:serde", "dep:serde_json", "dep:socket2", "dep:thiserror", "dep:uuid", "dep:windows", "dep:winreg", "dep:wintun", "uniffi", "winresource"]
 uniffi = ["dep:uniffi"]
 mio = ["dep:mio"]
-local-agent = ["pvpnclient/local-agent", "dep:rustls-pki-types", "dep:muon"]
+local-agent = ["pvpnclient/local-agent", "dep:rustls-pki-types", "dep:muon", "dep:proton-vpn-rcrl", "dep:tokio", "dep:async-compat", "dep:futures"]
 real-connection-tests = ["test_utils"]
 debug-counters = ["pvpnclient/counters"]
 # Development-only feature to help establish proton session in sample code.
