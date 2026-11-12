@@ -134,7 +134,7 @@ impl CertificateApi for ProtonApi {
         let urgency = Urgency::urgent().capped(REQUEST_BUDGET);
         let Some(fetch) = self.fetch.as_ref() else {
             let error = internal_error("no session to fetch the certificate with".to_string());
-            return Err(FetchFailure::Failed { error, retryable: false });
+            return Err(FetchFailure::Failed { error, retryable: false, http_retry_after: None });
         };
         let result = fetch(key.clone(), urgency).await;
         result.map_err(|error| match error {
@@ -143,8 +143,13 @@ impl CertificateApi for ProtonApi {
             RefreshError::Retried(ref retried) => FetchFailure::Failed {
                 error: retried_error_event(retried),
                 retryable: true,
+                http_retry_after: retried.retry_after(),
             },
-            other => FetchFailure::Failed { error: internal_error(other.to_string()), retryable: false },
+            other => FetchFailure::Failed {
+                error: internal_error(other.to_string()),
+                retryable: false,
+                http_retry_after: None,
+            },
         })
     }
 }

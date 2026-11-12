@@ -116,6 +116,14 @@ fn connection_starting_within(coordination: &Coordination, limit: Duration) -> O
     }
 }
 
+/// Stops a running refresh of the user, as a starting connection does, and keeps new ones from
+/// starting while held.
+pub(crate) fn wait_until_refresh_stops(coordination: &Coordination) -> Option<ActiveConnection> {
+    let held = connection_starting(coordination)?;
+    held.wait_until_idle(|| false);
+    Some(held)
+}
+
 /// Takes the lock, retrying until `limit` while someone else holds it.
 fn lock_within(backend: &dyn CoordinationBackend, name: &str, limit: Duration) -> io::Result<Option<Box<dyn LockGuard>>> {
     let started = Instant::now();

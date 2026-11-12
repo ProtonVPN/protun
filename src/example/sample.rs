@@ -17,7 +17,7 @@
 
 use crate::binary_blob_file::BinaryBlobFile;
 use log::info;
-use protun::api::cert_refresh::{CertificateManager, CertificateRefreshConfig};
+use protun::api::cert_refresh::{CertificateManager, CertificateRefreshConfig, RefreshPolicy};
 use protun::api::coordination::{Coordination, Coordinator};
 use protun::api::connection::{CacheKey, Connection, ConnectionMode, IpAddress, PersistentCache};
 use protun::api::events::{ErrorEvent, Event};
@@ -75,6 +75,14 @@ fn get_tun_fd(name: &str) -> io::Result<i32> {
     }
 
     Ok(tun_fd)
+}
+
+struct NoScheduling;
+
+impl RefreshPolicy for NoScheduling {
+    fn should_schedule_refresh(&self, _: String) -> bool {
+        false
+    }
 }
 
 struct Logger;
@@ -169,6 +177,8 @@ fn refresh_certificate(config: &ParsedConfig, fork_config: Option<&protun::api::
             certificate_duration: *certificate_duration,
         },
         Coordinator::file_based(COORDINATION_DIR.to_string()),
+        // The sample refreshes once and schedules nothing.
+        Box::new(NoScheduling),
     );
     println!("{:?}", manager.feed_selector(USER_ID.to_string(), cache, selector));
 }

@@ -22,7 +22,7 @@ use crate::coordination::ActiveConnection;
 use crate::connection::pvpn_client::PvpnClientMode;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
@@ -78,6 +78,10 @@ enum Fetch {
     SessionRejected,
     /// Fails with an error that may pass.
     Fail,
+    /// Fails, and the API asks to wait this many seconds.
+    FailWithRetryAfter(u64),
+    /// Fails with an error that won't pass.
+    FailForGood,
     /// Never answers.
     Hang,
     /// Stuck in blocking work on the runtime's thread pool, like a slow DNS lookup.
@@ -147,7 +151,13 @@ impl CertificateApi for FakeApi {
             Fetch::Issue => Ok(issued()),
             Fetch::KeyRejected => Err(FetchFailure::KeyRejected),
             Fetch::SessionRejected => Err(FetchFailure::SessionRejected),
-            Fetch::Fail => Err(FetchFailure::Failed { error: internal_error("busy".into()), retryable: true }),
+            Fetch::Fail => Err(FetchFailure::Failed { error: internal_error("busy".into()), retryable: true, http_retry_after: None }),
+            Fetch::FailForGood => Err(FetchFailure::Failed { error: internal_error("bad".into()), retryable: false, http_retry_after: None }),
+            Fetch::FailWithRetryAfter(seconds) => Err(FetchFailure::Failed {
+                error: internal_error("busy".into()),
+                retryable: true,
+                http_retry_after: Some(Duration::from_secs(seconds)),
+            }),
             Fetch::Hang => {
                 if let Some(hanging) = &self.hanging {
                     // nosemgrep: panic-in-function-returning-result
@@ -204,12 +214,15 @@ impl Drop for TestCoordination {
     }
 }
 
+/// The time in tests, a few hours before the refresh time.
+const NOW: u64 = REFRESH_AT - 8 * 3600;
+
 fn run(api: FakeApi, cache: &Arc<MemoryCache>) -> CertificateRefreshResult {
-    refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::Selector(selector("fork")))
+    refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW)
 }
 
 fn force(api: FakeApi, cache: &Arc<MemoryCache>, invalidate: bool) -> CertificateRefreshResult {
-    refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::Forced { invalidate })
+    refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::ForceRefresh { invalidate }, || NOW)
 }
 
 fn with_certificate(cache: &MemoryCache) {
@@ -265,7 +278,11 @@ fn a_certificate_is_stored_and_the_times_of_the_api_are_returned() {
 
     assert!(matches!(
         result,
-        CertificateRefreshResult::Success { refresh_at: REFRESH_AT, expires_at: EXPIRES_AT }
+        CertificateRefreshResult::Success {
+            refresh_at: REFRESH_AT,
+            expires_at: EXPIRES_AT,
+            next_attempt_at: Some(REFRESH_AT),
+        }
     ), "{result:?}");
     assert_eq!(log.lock().unwrap().opened_with, [Some("fork".to_string())]);
     let stored = cache.get(CacheKey::Certificate).unwrap();
@@ -356,7 +373,7 @@ fn a_refresh_does_nothing_while_a_connection_is_active() {
     let coordination = TestCoordination::new();
     let _connection = coordination.connect();
 
-    let result = refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")));
+    let result = refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW);
 
     assert!(matches!(result, CertificateRefreshResult::SkippedConnectionActive), "{result:?}");
     assert!(log.lock().unwrap().opened_with.is_empty());
@@ -374,7 +391,7 @@ fn a_connection_starting_cancels_the_refresh_and_what_was_stored_stays() {
     let refresh = {
         let (coordination, cache) = (coordination.clone(), cache.clone());
         thread::spawn(move || {
-            refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")))
+            refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW)
         })
     };
     request_sent.recv().expect("the session was opened and the request sent");
@@ -399,7 +416,7 @@ fn a_cancelled_refresh_stops_without_waiting_for_blocking_work() {
     let refresh = {
         let (coordination, cache) = (coordination.clone(), cache.clone());
         thread::spawn(move || {
-            refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")))
+            refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW)
         })
     };
     request_sent.recv().expect("the blocking work started");
@@ -445,7 +462,24 @@ fn the_connection_accepts_what_the_refresh_stored() {
     }
 }
 
+/// A policy the test switches: schedules while the flag is set.
+struct SwitchedPolicy(Arc<AtomicBool>);
+
+impl crate::api::cert_refresh::RefreshPolicy for SwitchedPolicy {
+    fn should_schedule_refresh(&self, _: String) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 fn manager(app_version: &str, dir: &TestCoordination) -> Arc<crate::api::cert_refresh::CertificateManager> {
+    manager_with_policy(app_version, dir, Arc::new(AtomicBool::new(true)))
+}
+
+fn manager_with_policy(
+    app_version: &str,
+    dir: &TestCoordination,
+    schedule: Arc<AtomicBool>,
+) -> Arc<crate::api::cert_refresh::CertificateManager> {
     crate::api::cert_refresh::CertificateManager::new(
         crate::api::cert_refresh::CertificateRefreshConfig {
             user_agent: "agent".into(),
@@ -454,6 +488,7 @@ fn manager(app_version: &str, dir: &TestCoordination) -> Arc<crate::api::cert_re
             certificate_duration: None,
         },
         dir.0.coordinator.clone(),
+        Box::new(SwitchedPolicy(schedule)),
     )
 }
 
@@ -543,6 +578,196 @@ fn a_selector_does_not_remove_a_stored_session_that_is_not_the_one_in_use() {
     assert_eq!(cache.get(CacheKey::ApiSession).unwrap(), SESSION);
 }
 
+#[test]
+fn a_failure_is_retried_half_way_to_the_expiry_of_the_stored_certificate() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let (api, _) = FakeApi::new(&cache, [Fetch::Fail]);
+
+    let result = force(api, &cache, false);
+
+    let expected = NOW + (EXPIRES_AT - NOW) / 2;
+    assert!(matches!(result, CertificateRefreshResult::Failed { next_attempt_at: Some(at), .. } if at == expected), "{result:?}");
+}
+
+#[test]
+fn a_failure_is_not_retried_before_the_api_asks_for() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let wait = (EXPIRES_AT - NOW) * 3 / 4;
+    let (api, _) = FakeApi::new(&cache, [Fetch::FailWithRetryAfter(wait)]);
+
+    let result = force(api, &cache, false);
+
+    assert!(matches!(result, CertificateRefreshResult::Failed { next_attempt_at: Some(at), .. } if at == NOW + wait), "{result:?}");
+}
+
+#[test]
+fn a_failure_without_a_certificate_is_retried_after_the_refresh_gap() {
+    let cache = Arc::new(MemoryCache::default());
+    let (api, _) = FakeApi::new(&cache, [Fetch::Fail]);
+
+    let result = run(api, &cache);
+
+    let expected = NOW + schedule::REFRESH_GAP.as_secs();
+    assert!(matches!(result, CertificateRefreshResult::Failed { retryable: true, next_attempt_at: Some(at), .. } if at == expected), "{result:?}");
+}
+
+/// The certificate it removed doesn't count: there is none to keep alive.
+#[test]
+fn an_invalidating_forced_refresh_that_fails_is_retried_after_the_refresh_gap() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let (api, _) = FakeApi::new(&cache, [Fetch::Fail]);
+
+    let result = force(api, &cache, true);
+
+    let expected = NOW + schedule::REFRESH_GAP.as_secs();
+    assert!(matches!(result, CertificateRefreshResult::Failed { retryable: true, next_attempt_at: Some(at), .. } if at == expected), "{result:?}");
+}
+
+#[test]
+fn a_failure_that_will_not_pass_is_not_retried() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let (api, _) = FakeApi::new(&cache, [Fetch::FailForGood]);
+
+    let result = force(api, &cache, false);
+
+    assert!(matches!(result, CertificateRefreshResult::Failed { retryable: false, next_attempt_at: None, .. }), "{result:?}");
+}
+
+#[test]
+fn a_failure_to_open_the_stored_session_is_retried() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let (mut api, _) = FakeApi::new(&cache, []);
+    api.session_fails = true;
+
+    let result = force(api, &cache, false);
+
+    assert!(matches!(result, CertificateRefreshResult::Failed { next_attempt_at: Some(_), .. }), "{result:?}");
+}
+
+#[test]
+fn the_stored_certificate_is_due_at_its_refresh_time() {
+    let cache = MemoryCache::default();
+    assert_eq!(schedule::not_due(&cache, NOW), None, "nothing stored: due");
+    with_certificate(&cache);
+    assert_eq!(schedule::not_due(&cache, NOW), Some(REFRESH_AT));
+    assert_eq!(schedule::not_due(&cache, REFRESH_AT), None);
+    assert_eq!(
+        schedule::CertificateTimes::from_cache(&cache),
+        Some(schedule::CertificateTimes { refresh_at: REFRESH_AT, expires_at: EXPIRES_AT, lifetime: None })
+    );
+}
+
+/// Two scheduled refreshes start together (e.g. in two processes): the second waits for the first,
+/// which stores a certificate, and then has nothing to do.
+#[test]
+fn a_scheduled_refresh_that_waited_for_another_one_is_not_due_any_more() {
+    let cache = Arc::new(MemoryCache::default());
+    let coordination = Arc::new(TestCoordination::new());
+    let first = match crate::coordination::begin_refresh(&coordination.0).unwrap() {
+        crate::coordination::Begin::Started(slot) => slot,
+        crate::coordination::Begin::ConnectionActive => panic!("expected the refresh to start"),
+    };
+    let (api, log) = FakeApi::new(&cache, [Fetch::Issue]);
+    let second = {
+        let (coordination, cache) = (coordination.clone(), cache.clone());
+        thread::spawn(move || refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Scheduled, || NOW))
+    };
+
+    thread::sleep(Duration::from_millis(100));
+    with_certificate(&cache);
+    drop(first);
+
+    let result = second.join().unwrap();
+    assert!(matches!(result, CertificateRefreshResult::NotDue { next_attempt_at: REFRESH_AT }), "{result:?}");
+    assert!(log.lock().unwrap().opened_with.is_empty(), "no session was opened");
+}
+
+/// The time is read once the refresh no longer waits for another one: the certificate may be due by then.
+#[test]
+fn a_scheduled_refresh_that_waited_reads_the_time_after_the_wait() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let coordination = Arc::new(TestCoordination::new());
+    let first = match crate::coordination::begin_refresh(&coordination.0).unwrap() {
+        crate::coordination::Begin::Started(slot) => slot,
+        crate::coordination::Begin::ConnectionActive => panic!("expected the refresh to start"),
+    };
+    let clock = Arc::new(AtomicU64::new(NOW));
+    let (api, log) = FakeApi::new(&cache, [Fetch::Issue]);
+    let second = {
+        let (coordination, cache, clock) = (coordination.clone(), cache.clone(), clock.clone());
+        thread::spawn(move || {
+            refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Scheduled, || clock.load(Ordering::Relaxed))
+        })
+    };
+
+    thread::sleep(Duration::from_millis(100));
+    clock.store(REFRESH_AT, Ordering::Relaxed);
+    drop(first);
+
+    let result = second.join().unwrap();
+    assert!(matches!(result, CertificateRefreshResult::Success { .. }), "{result:?}");
+    assert_eq!(log.lock().unwrap().opened_with, [None], "refreshed with the stored session");
+}
+
+#[test]
+fn nothing_is_scheduled_while_the_policy_says_no() {
+    let dir = TestCoordination::new();
+    let schedule = Arc::new(AtomicBool::new(true));
+    let manager = manager_with_policy("android-vpn@1.0.0", &dir, schedule.clone());
+    let cache = || -> Box<dyn PersistentCache> {
+        let cache = MemoryCache::default();
+        with_certificate(&cache);
+        Box::new(cache)
+    };
+    assert_eq!(manager.next_refresh_at("user".into(), cache()), Some(REFRESH_AT));
+    let before = schedule::now();
+    let without_certificate = manager.next_refresh_at("user".into(), Box::new(MemoryCache::default()));
+    assert!(without_certificate.is_some_and(|at| at >= before && at <= schedule::now()), "due now: {without_certificate:?}");
+
+    // Asked each time: no need to tell the manager.
+    schedule.store(false, Ordering::Relaxed);
+    assert_eq!(manager.next_refresh_at("user".into(), cache()), None);
+    assert!(matches!(manager.run_scheduled("user".into(), cache()), CertificateRefreshResult::Disabled));
+
+    let unscheduled = CertificateRefreshResult::Success { refresh_at: 1, expires_at: 2, next_attempt_at: Some(1) }.unscheduled();
+    assert!(matches!(unscheduled, CertificateRefreshResult::Success { next_attempt_at: None, .. }));
+}
+
+/// The device's clock is ahead of the API's: the refresh time has passed already when the certificate
+/// arrives. The next refresh is not right away, which would loop.
+#[test]
+fn a_refresh_time_that_has_passed_is_not_scheduled_right_away() {
+    let cache = Arc::new(MemoryCache::default());
+    let (api, _) = FakeApi::new(&cache, [Fetch::Issue]);
+    let late = REFRESH_AT + 3600;
+
+    let result = refresh_with(&TestCoordination::new().0, api, cache.as_ref(), Trigger::Selector(selector("fork")), || late);
+
+    // Without an issue time, the lifetime is unknown: the longest gap.
+    let expected = late + schedule::REFRESH_GAP.as_secs();
+    assert!(
+        matches!(result, CertificateRefreshResult::Success { next_attempt_at: Some(at), .. } if at == expected),
+        "{result:?}"
+    );
+}
+
+/// The issue time is kept with the stored certificate, so retries after a failure follow its lifetime.
+#[test]
+fn the_lifetime_of_the_stored_certificate_comes_from_its_issue_time() {
+    let cache = MemoryCache::default();
+    let mut certificate = issued();
+    certificate.issue_time = Some(EXPIRES_AT - 10 * 60);
+    cache.put(CacheKey::Certificate, LocalAgentCertificate::issued(&certificate).unwrap().to_pem());
+
+    assert_eq!(schedule::CertificateTimes::from_cache(&cache).and_then(|times| times.lifetime), Some(10 * 60));
+}
+
 /// Takes the refresh lock, but fails to look for a connection once `checks_ok` checks have passed.
 struct ConnectionCheckFails {
     checks_ok: AtomicUsize,
@@ -575,7 +800,7 @@ fn a_refresh_that_can_not_look_for_connections_fails_to_be_retried() {
     let cache = Arc::new(MemoryCache::default());
     let (api, _) = FakeApi::new(&cache, [Fetch::Issue]);
 
-    let result = refresh_with(&coordination_failing_after(0), api, cache.as_ref(), Trigger::Selector(selector("fork")));
+    let result = refresh_with(&coordination_failing_after(0), api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW);
 
     assert!(matches!(result, CertificateRefreshResult::Failed { retryable: true, .. }), "{result:?}");
 }
@@ -586,7 +811,63 @@ fn a_running_refresh_that_can_no_longer_look_for_connections_stops_and_fails_to_
     let cache = Arc::new(MemoryCache::default());
     let (api, _) = FakeApi::new(&cache, [Fetch::Hang]);
 
-    let result = refresh_with(&coordination_failing_after(1), api, cache.as_ref(), Trigger::Selector(selector("fork")));
+    let result = refresh_with(&coordination_failing_after(1), api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW);
 
     assert!(matches!(result, CertificateRefreshResult::Failed { retryable: true, .. }), "{result:?}");
+}
+
+/// Shares one cache between a refresh and a call that takes it by value.
+struct SharedCache(Arc<MemoryCache>);
+
+impl PersistentCache for SharedCache {
+    fn put(&self, key: CacheKey, bytes: Vec<u8>) {
+        self.0.put(key, bytes)
+    }
+    fn get(&self, key: CacheKey) -> Option<Vec<u8>> {
+        self.0.get(key)
+    }
+    fn remove(&self, key: CacheKey) {
+        self.0.remove(key)
+    }
+    fn clear_all(&self) {
+        self.0.clear_all()
+    }
+}
+
+/// E.g. at logout: the refresh is stopped before the cache is cleared, so nothing it stores survives.
+#[test]
+fn clearing_the_cache_stops_a_running_refresh_first() {
+    let cache = Arc::new(MemoryCache::default());
+    let (mut api, _) = FakeApi::new(&cache, [Fetch::Hang]);
+    let (hanging, request_sent) = mpsc::channel();
+    api.hanging = Some(hanging);
+    let coordination = Arc::new(TestCoordination::new());
+    let refresh = {
+        let (coordination, cache) = (coordination.clone(), cache.clone());
+        thread::spawn(move || {
+            refresh_with(&coordination.0, api, cache.as_ref(), Trigger::Selector(selector("fork")), || NOW)
+        })
+    };
+    request_sent.recv().expect("the session was opened and the request sent");
+    assert!(cache.get(CacheKey::ApiSession).is_some());
+
+    manager("android-vpn@1.0.0", &coordination).clear_cache("user".into(), Box::new(SharedCache(cache.clone())));
+
+    // Waited for the refresh to stop: once it has, nothing of it writes any more.
+    assert!(matches!(refresh.join().unwrap(), CertificateRefreshResult::Cancelled));
+    for key in [CacheKey::ApiSession, CacheKey::PrivateKey, CacheKey::Certificate] {
+        assert!(cache.get(key).is_none());
+    }
+}
+
+#[test]
+fn clearing_the_cache_without_a_refresh_clears_it_at_once() {
+    let cache = Arc::new(MemoryCache::default());
+    with_certificate(&cache);
+    let coordination = TestCoordination::new();
+
+    manager("android-vpn@1.0.0", &coordination).clear_cache("user".into(), Box::new(SharedCache(cache.clone())));
+
+    assert!(cache.get(CacheKey::Certificate).is_none());
+    assert!(cache.get(CacheKey::PrivateKey).is_none());
 }

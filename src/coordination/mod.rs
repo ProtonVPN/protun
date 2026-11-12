@@ -22,6 +22,6 @@ mod file;
 mod guard;
 
 pub(crate) use file::FileBackend;
-pub(crate) use guard::{begin_refresh, connection_starting, Begin, LONGEST_REFRESH, POLL_INTERVAL};
+pub(crate) use guard::{begin_refresh, connection_starting, wait_until_refresh_stops, Begin, LONGEST_REFRESH, POLL_INTERVAL};
 #[cfg(test)]
 pub(crate) use guard::{ActiveConnection, RefreshSlot};

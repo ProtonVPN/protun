@@ -31,6 +31,7 @@
 
 mod proton_api;
 mod refresh;
+pub(crate) mod schedule;
 
 pub(crate) use proton_api::ProtonApi;
 pub(crate) use refresh::{refresh_with, Trigger};

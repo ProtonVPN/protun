@@ -31,14 +31,17 @@ use crate::api::connection::{CacheKey, ForkSelectorInfo, PersistentCache};
 use crate::api::coordination::Coordination;
 use crate::api::events::{ApiEndpoint, ErrorEvent};
 use crate::coordination::{begin_refresh, Begin, LONGEST_REFRESH, POLL_INTERVAL};
+use super::schedule;
 
-/// What starts a refresh, and so which rules it follows.
+/// Cert refresh trigger
 pub(crate) enum Trigger {
     /// The app fed a selector: a new session is always forked from it, replacing the stored one.
     Selector(ForkSelectorInfo),
-    /// A refresh now with the stored session. The certificate is removed first if `invalidate`,
-    /// otherwise it stays until a new one is stored.
-    Forced { invalidate: bool },
+    /// Forced refresh with the stored session. The certificate is removed first if
+    /// `invalidate`, otherwise it stays until a new one is stored.
+    ForceRefresh { invalidate: bool },
+    /// Scheduled refresh with the stored session.
+    Scheduled,
 }
 
 /// The Proton API part of a refresh, replaced by a fake in tests.
@@ -69,7 +72,8 @@ pub(crate) enum FetchFailure {
     KeyRejected,
     /// The API no longer accepts the session.
     SessionRejected,
-    Failed { error: ErrorEvent, retryable: bool },
+    /// `http_retry_after` is how long the API asked to wait before trying again, if it did.
+    Failed { error: ErrorEvent, retryable: bool, http_retry_after: Option<Duration> },
 }
 
 pub(super) fn internal_error(message: String) -> ErrorEvent {
@@ -83,7 +87,30 @@ pub(super) fn internal_error(message: String) -> ErrorEvent {
 }
 
 fn failed(message: String, retryable: bool) -> CertificateRefreshResult {
-    CertificateRefreshResult::Failed { error: internal_error(message), retryable }
+    CertificateRefreshResult::Failed { error: internal_error(message), retryable, next_attempt_at: None }
+}
+
+/// A failure at `now`, with the time to try again if `retryable`. `stored` are the times of the
+/// certificate that was stored before the refresh, [None] if there was none or the refresh removed it
+/// (then the certificate can't be kept alive, and the retry is just after the refresh gap).
+fn failure(
+    error: ErrorEvent,
+    retryable: bool,
+    retry_after: Option<Duration>,
+    now: u64,
+    stored: Option<schedule::CertificateTimes>,
+) -> CertificateRefreshResult {
+    let next_attempt_at = match (retryable, stored) {
+        (false, _) => None,
+        (true, Some(times)) => times.next_refresh_after_failure(now, retry_after),
+        (true, None) => Some(schedule::next_refresh_without_certificate_after_failure(now, retry_after)),
+    };
+    CertificateRefreshResult::Failed { error, retryable, next_attempt_at }
+}
+
+/// An internal failure at `now` that is worth retrying, see [failure].
+fn internal_failure(message: String, now: u64, stored: Option<schedule::CertificateTimes>) -> CertificateRefreshResult {
+    failure(internal_error(message), true, None, now, stored)
 }
 
 /// Runs the refresh of the user in `coordination` as the coordination allows: not at all while a
@@ -98,28 +125,43 @@ fn failed(message: String, retryable: bool) -> CertificateRefreshResult {
 /// (`getaddrinfo` can block for many seconds on a bad network), is left to finish in the
 /// background rather than waited for, so that a connection waiting for the refresh to stop is not
 /// held up by it. Such work cannot touch the cache: its result was going to a task that is gone.
+///
+/// `now` gives the time (seconds since the Unix epoch), read once no other refresh of the user
+/// runs: waiting for one can take a while.
 pub(crate) fn refresh_with(
     coordination: &Coordination,
     api: impl CertificateApi,
     cache: &dyn PersistentCache,
     trigger: Trigger,
+    now: impl Fn() -> u64,
 ) -> CertificateRefreshResult {
     let slot = match begin_refresh(coordination) {
         Ok(Begin::Started(slot)) => slot,
         Ok(Begin::ConnectionActive) => return CertificateRefreshResult::SkippedConnectionActive,
         Err(e) => {
-            return failed(format!("failed to coordinate with connections: {e}"), true);
+            return internal_failure(format!("failed to coordinate with connections: {e}"), now(), schedule::CertificateTimes::from_cache(cache));
         }
     };
+    let now = now();
+    if matches!(trigger, Trigger::Scheduled) {
+        if let Some(next_attempt_at) = schedule::not_due(cache, now) {
+            return CertificateRefreshResult::NotDue { next_attempt_at };
+        }
+    }
 
+    // For the retry after a timeout: the certificate there is before the refresh, unless the refresh
+    // removes it (`invalidate`).
+    let stored = stored_certificate_times_if_kept(&trigger, cache);
     let result = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => {
             let result = runtime.block_on(async {
                 // A bounded refresh, so that one waiting behind it doesn't give up while it still runs.
                 let work = async {
-                    tokio::time::timeout(LONGEST_REFRESH, refresh(api, cache, trigger))
+                    tokio::time::timeout(LONGEST_REFRESH, refresh(api, cache, trigger, now))
                         .await
-                        .unwrap_or_else(|_| failed("the certificate refresh took too long".to_string(), true))
+                        .unwrap_or_else(|_| {
+                            internal_failure("the certificate refresh took too long".to_string(), now, stored)
+                        })
                 }
                 .boxed_local();
                 // Ends with the error if the backend can't tell whether a connection started.
@@ -143,7 +185,7 @@ pub(crate) fn refresh_with(
                     // interference with (potential) ongoing connection.
                     Either::Right((Some(error), _)) => {
                         log::warn!("failed to look for a connection, stopping the certificate refresh: {error}");
-                        failed(format!("failed to look for a connection: {error}"), true)
+                        internal_failure(format!("failed to look for a connection: {error}"), now, stored)
                     }
                 }
             });
@@ -157,14 +199,30 @@ pub(crate) fn refresh_with(
     result
 }
 
-async fn refresh(mut api: impl CertificateApi, cache: &dyn PersistentCache, trigger: Trigger) -> CertificateRefreshResult {
+/// The times of the certificate stored before the refresh, unless the refresh removes it.
+fn stored_certificate_times_if_kept(trigger: &Trigger, cache: &dyn PersistentCache) -> Option<schedule::CertificateTimes> {
+    match trigger {
+        Trigger::ForceRefresh { invalidate: true } => None,
+        _ => schedule::CertificateTimes::from_cache(cache),
+    }
+}
+
+async fn refresh(
+    mut api: impl CertificateApi,
+    cache: &dyn PersistentCache,
+    trigger: Trigger,
+    now: u64,
+) -> CertificateRefreshResult {
+    // Retries are scheduled against the certificate there was before, unless this refresh removes it.
+    let stored = stored_certificate_times_if_kept(&trigger, cache);
     // 1. The key: the stored one, or a new one, stored at once.
     let mut key = load_or_create_key(cache);
 
     // 2. The API session: forked from the selector, or the stored one.
     let fork_selector = match trigger {
         Trigger::Selector(selector) => Some(selector),
-        Trigger::Forced { invalidate } => {
+        Trigger::Scheduled => None,
+        Trigger::ForceRefresh { invalidate } => {
             if invalidate {
                 cache.remove(CacheKey::Certificate);
             }
@@ -182,7 +240,7 @@ async fn refresh(mut api: impl CertificateApi, cache: &dyn PersistentCache, trig
             return CertificateRefreshResult::SessionNeeded;
         }
         Err(SessionFailure::Failed { error, retryable }) => {
-            return CertificateRefreshResult::Failed { error, retryable };
+            return failure(error, retryable, None, now, stored);
         }
     }
 
@@ -197,14 +255,14 @@ async fn refresh(mut api: impl CertificateApi, cache: &dyn PersistentCache, trig
                 key = new_key(cache);
             }
             Err(FetchFailure::KeyRejected) => {
-                return failed("the API refused a newly generated key".to_string(), true);
+                return internal_failure("the API refused a newly generated key".to_string(), now, stored);
             }
             Err(FetchFailure::SessionRejected) => {
                 cache.remove(CacheKey::ApiSession);
                 return CertificateRefreshResult::SessionNeeded;
             }
-            Err(FetchFailure::Failed { error, retryable }) => {
-                return CertificateRefreshResult::Failed { error, retryable };
+            Err(FetchFailure::Failed { error, retryable, http_retry_after: retry_after }) => {
+                return failure(error, retryable, retry_after, now, stored);
             }
         }
     };
@@ -216,9 +274,11 @@ async fn refresh(mut api: impl CertificateApi, cache: &dyn PersistentCache, trig
         }
     }
 
+    let times = schedule::CertificateTimes::from_certificate(&certificate);
     CertificateRefreshResult::Success {
-        refresh_at: certificate.refresh_time.unwrap_or(certificate.valid_until),
-        expires_at: certificate.valid_until,
+        refresh_at: times.refresh_at,
+        expires_at: times.expires_at,
+        next_attempt_at: Some(times.next_refresh_after_success(now)),
     }
 }
 

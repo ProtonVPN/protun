@@ -23,7 +23,7 @@ use std::sync::Arc;
 use crate::api::connection::{CertificateDuration, ForkSelectorInfo, MuonEnv, PersistentCache};
 use crate::api::coordination::{Coordination, Coordinator};
 use crate::api::events::ErrorEvent;
-use crate::cert_refresh::{ProtonApi, Trigger, refresh_with};
+use crate::cert_refresh::{schedule, ProtonApi, Trigger, refresh_with};
 
 /// What a refresh needs to ask the API for a certificate. Separate from the connection: a
 /// `LocalAgent` connection brings its own (see `ConnectionMode::LocalAgent`), so the app should
@@ -39,26 +39,63 @@ pub struct CertificateRefreshConfig {
     pub certificate_duration: Option<CertificateDuration>,
 }
 
+/// Decides, each time it matters, whether background refreshes of a user are to be scheduled, e.g.
+/// not when the app hasn't been used for a while. Asked when a result's `next_attempt_at` is
+/// worked out, by [CertificateManager::next_refresh_at] and by [CertificateManager::run_scheduled].
+/// Return `true` to always schedule.
+///
+/// Called on the thread of the [CertificateManager] call, so it must be quick and must not call
+/// back into the manager. Asking at the time (rather than keeping a flag up to date) means the
+/// answer follows the wall clock, also after the device slept.
+#[cfg_attr(feature = "uniffi", uniffi::export(callback_interface))]
+pub trait RefreshPolicy: Send + Sync {
+    fn should_schedule_refresh(&self, user_id: String) -> bool;
+}
+
+/// The outcome of a refresh. Times are seconds since the Unix epoch. `next_attempt_at` is when to
+/// run [CertificateManager::run_scheduled] next, [None] for nothing to schedule (also whenever
+/// the [RefreshPolicy] says not to). A time that has passed means "now".
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[derive(Debug)]
 pub enum CertificateRefreshResult {
-    /// The certificate is stored. Times are seconds since the Unix epoch on the API's clock: when
-    /// the API wants the certificate refreshed, and when it expires.
-    Success { refresh_at: u64, expires_at: u64 },
+    /// The certificate is stored: when the API wants it refreshed, and when it expires (on the
+    /// API's clock).
+    Success { refresh_at: u64, expires_at: u64, next_attempt_at: Option<u64> },
+
+    /// A scheduled refresh that isn't due yet: nothing was done.
+    NotDue { next_attempt_at: u64 },
+
+    /// A scheduled refresh while scheduling is off: nothing was done.
+    Disabled,
 
     /// A `LocalAgent` connection of the user started and took over. Whatever was stored before
-    /// that stays.
+    /// that stays. Reschedule when the connection ends.
     Cancelled,
 
     /// A `LocalAgent` connection of the user is active and takes care of the certificate itself.
+    /// Reschedule when the connection ends.
     SkippedConnectionActive,
 
     /// There is no usable API session, or the one stored was rejected (and removed): the app has
     /// to provide a fork selector.
     SessionNeeded,
 
-    /// The refresh failed. `retryable` tells whether trying again may help.
-    Failed { error: ErrorEvent, retryable: bool },
+    /// The refresh failed. `retryable` tells whether trying again may help: half way to the
+    /// expiry of the stored certificate, not before the API's `Retry-After`, and not when that is
+    /// within 30 minutes of the expiry, or a fifth of a shorter certificate's lifetime (the next app
+    /// start tries again).
+    Failed { error: ErrorEvent, retryable: bool, next_attempt_at: Option<u64> },
+}
+
+impl CertificateRefreshResult {
+    pub(crate) fn unscheduled(self) -> Self {
+        match self {
+            Self::Success { refresh_at, expires_at, .. } => Self::Success { refresh_at, expires_at, next_attempt_at: None },
+            Self::NotDue { .. } => Self::Disabled,
+            Self::Failed { error, retryable, .. } => Self::Failed { error, retryable, next_attempt_at: None },
+            other => other,
+        }
+    }
 }
 
 /// Certificate refreshes outside of a connection, for example right after login, so that the first
@@ -77,15 +114,59 @@ pub enum CertificateRefreshResult {
 pub struct CertificateManager {
     config: CertificateRefreshConfig,
     coordinator: Arc<Coordinator>,
+    refresh_policy: Box<dyn RefreshPolicy>,
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl CertificateManager {
 
-    /// `coordinator` is shared with connections, see [Coordination].
+    /// `coordinator` is shared with connections, see [Coordination]. `refresh_policy` tells whether
+    /// background refreshes of a user are to be scheduled: when it says no, results carry no
+    /// `next_attempt_at`, [CertificateManager::run_scheduled] does nothing and
+    /// [CertificateManager::next_refresh_at] is [None]. Fed selectors and forced refreshes still
+    /// refresh.
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
-    pub fn new(config: CertificateRefreshConfig, coordinator: Arc<Coordinator>) -> Arc<Self> {
-        Arc::new(Self { config, coordinator })
+    pub fn new(
+        config: CertificateRefreshConfig,
+        coordinator: Arc<Coordinator>,
+        refresh_policy: Box<dyn RefreshPolicy>,
+    ) -> Arc<Self> {
+        Arc::new(Self { config, coordinator, refresh_policy })
+    }
+
+    /// When to run [CertificateManager::run_scheduled] for the user. [None] when the [RefreshPolicy]
+    /// says not to schedule.
+    #[cfg_attr(feature = "uniffi", uniffi::method)]
+    pub fn next_refresh_at(&self, user_id: String, cache: Box<dyn PersistentCache>) -> Option<u64> {
+        if !self.refresh_policy.should_schedule_refresh(user_id.clone()) {
+            return None;
+        }
+        Some(schedule::CertificateTimes::from_cache(cache.as_ref()).map_or_else(schedule::now, |times| times.refresh_at))
+    }
+
+    /// The scheduled job: refreshes with the stored session once the stored certificate's refresh
+    /// time has passed (or when there is no certificate), otherwise does nothing
+    /// ([CertificateRefreshResult::NotDue]). A job that waited for another refresh of the user
+    /// checks again afterwards, so it doesn't refresh right after that one.
+    #[cfg_attr(feature = "uniffi", uniffi::method)]
+    pub fn run_scheduled(&self, user_id: String, cache: Box<dyn PersistentCache>) -> CertificateRefreshResult {
+        if !self.refresh_policy.should_schedule_refresh(user_id.to_owned()) {
+            return CertificateRefreshResult::Disabled;
+        }
+        match schedule::not_due(cache.as_ref(), schedule::now()) {
+            Some(next_attempt_at) => CertificateRefreshResult::NotDue { next_attempt_at },
+            // Checked again once no other refresh of the user runs.
+            None => self.run_with_proton_api(user_id, cache, Trigger::Scheduled),
+        }
+    }
+
+    /// Clears what is stored for the user (key, API session, certificate) and attempts to stop any
+    /// running refresh first. Blocks.
+    #[cfg_attr(feature = "uniffi", uniffi::method)]
+    pub fn clear_cache(&self, user_id: String, cache: Box<dyn PersistentCache>) {
+        let coordination = Coordination { coordinator: self.coordinator.clone(), user_id };
+        let _refreshes_stopped = crate::coordination::wait_until_refresh_stops(&coordination);
+        cache.clear_all();
     }
 
     /// Debug: refreshes the certificate now with the stored session. With `invalidate` the stored
@@ -101,7 +182,7 @@ impl CertificateManager {
         cache: Box<dyn PersistentCache>,
         invalidate: bool,
     ) -> CertificateRefreshResult {
-        self.run_with_proton_api(user_id, cache, Trigger::Forced { invalidate })
+        self.run_with_proton_api(user_id, cache, Trigger::ForceRefresh { invalidate })
     }
 
     /// Opens a new API session from `selector`, always, replacing a stored one, then fetches a
@@ -131,6 +212,8 @@ impl CertificateManager {
         let coordination = Coordination { coordinator: self.coordinator.clone(), user_id };
         let cache: Arc<dyn PersistentCache> = cache.into();
         let api = ProtonApi::new(&self.config, cache.clone());
-        refresh_with(&coordination, api, cache.as_ref(), trigger)
+        let result = refresh_with(&coordination, api, cache.as_ref(), trigger, schedule::now);
+        // Asked after the refresh: it may have taken a while.
+        if self.refresh_policy.should_schedule_refresh(coordination.user_id) { result } else { result.unscheduled() }
     }
 }
