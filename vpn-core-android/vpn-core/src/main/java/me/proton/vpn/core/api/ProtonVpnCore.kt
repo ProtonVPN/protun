@@ -75,7 +75,9 @@ interface ProtonVpnCore {
          * @param includeNativeLogs Whether to include logs from the rust layer. Set it to false if
          *    you already handle rust `log::set_logger` in the app.
          * @param nativeLogLevel Minimum log level for native logs
-         * @param certificateRefreshConfig Enables [ProtonVpnCore.certificates].
+         * @param certificateRefreshConfig Enables [ProtonVpnCore.certificates]. Then call [create] in
+         *    `Application.onCreate`: background refreshes run in jobs that may start the process,
+         *    and do nothing until the core is created.
          * @param initDependencies Function to provide dependencies (see [Dependencies])
          *    that need to be implemented by consumers. Makes [ProtonVpnCore] instance available for
          *    dependencies that need it.
@@ -123,7 +125,9 @@ internal class ProtonVpnCoreImpl(
     override val certificates: CertificateManager? get() = DependencyContainer.certificates
 
     override suspend fun clearCache(userId: String) {
-        DependencyContainer.cache.clearAll(userId)
+        val certificates = DependencyContainer.certificates
+        // With certificate refreshes, cleared once a refresh of the user that runs has stopped.
+        if (certificates != null) certificates.forget(userId) else DependencyContainer.cache.clearAll(userId)
     }
 
     override suspend fun clearCertificate(userId: String) {

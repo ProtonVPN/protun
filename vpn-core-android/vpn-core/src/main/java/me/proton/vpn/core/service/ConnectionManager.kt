@@ -65,6 +65,7 @@ internal class ConnectionManager(
     private val logger: Logger,
     private val cache: PersistentCacheStorage,
     private val coordinator: Coordinator,
+    private val onLocalAgentConnectionEnded: (userId: String) -> Unit,
 ) {
     data class ActiveConnection(
         val connection: Connection,
@@ -207,10 +208,10 @@ internal class ConnectionManager(
     }
 
     fun clearConnection(endState: VpnConnectionState = VpnConnectionState.Disconnected()) {
-        val ended = activeConnection
-        // Unpublished first: other threads route fork selectors to it, and it's destroyed below.
+        val endedConnection = activeConnection
         activeConnection = null
-        ended?.clear()
+        endedConnection?.clear()
+        endedConnection?.currentConfig?.userId?.let(onLocalAgentConnectionEnded)
         state.value = VpnState(InterfaceState.Down(null), endState, null, null)
     }
 

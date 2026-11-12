@@ -39,13 +39,8 @@ data class CertificateRefreshConfig(
 )
 
 /**
- * Answers, each time it matters, whether background refreshes of a user are to be scheduled, e.g.
- * not when the app hasn't been used for a while: asked when a refresh is done and before a
- * scheduled one runs. Asking at the time means the answer follows the wall clock, also after the
- * device slept.
- *
- * Called on background threads; must be quick and only answer (no side effects).
- * [CertificateManager.feedSelector] and [CertificateManager.forceRefresh] refresh either way.
+ * Policy allowing client app to control if scheduled refreshes should continue (app might decide not to continue if
+ * the app hasn't been actively used or given user is logged-out).
  */
 fun interface CertificateRefreshPolicy {
     fun shouldScheduleRefresh(userId: String): Boolean
@@ -53,17 +48,16 @@ fun interface CertificateRefreshPolicy {
 
 /**
  * Manages refreshing users' certificates outside of the connection, see [ProtonVpnCore.certificates].
- * Refreshes are coordinated with [ConnectionMode.LocalAgent] - when it starts refresh is interrupted
- * and connection will take over remaining work for the refresh.
+ * Refreshes are coordinated with [ConnectionMode.LocalAgent]: when a connection with local agent starts,
+ * the refresh (if any) is interrupted, and the connection will take over remaining work for the refresh.
  */
 interface CertificateManager {
 
     /**
-     * Requests for a fork selector: a background or forced refresh found no usable API session
-     * for the user. For each request, get a fork selector for its user and call [feedSelector]
-     * with it. Never sent because feeding a selector failed, so answering can't loop. Each request
-     * is received once; a few wait in a buffer while nobody receives (beyond that the oldest are
-     * dropped).
+     * Fork selector requests from refreshes outside of the connection that
+     * found no usable API session. Client app should fetch the selector and pass it with [feedSelector].
+     * A connection asks with [VpnErrorEvent.ForkSelectorNeeded] instead. Never sent because feeding a
+     * selector failed, to avoid busy loop.
      */
     val forkSelectorRequests: ReceiveChannel<ForkSelectorRequest>
 
@@ -85,10 +79,17 @@ interface CertificateManager {
     suspend fun forceRefresh(userId: String, invalidate: Boolean = false): CertificateRefreshResult
 
     /**
-     * When the next background refresh for [userId] is due. Null if there is no certificate yet or
-     * the [CertificateRefreshPolicy] says not to schedule.
+     * When the next background refresh for [userId] is due: now if there is no certificate yet
+     * (it gets one with the stored session, or asks for a selector). Null if the
+     * [CertificateRefreshPolicy] says not to schedule.
      */
     suspend fun nextRefreshAt(userId: String): Date?
+
+    /**
+     * Queues the background refresh of [userId] that might have been previously disabled by a
+     * policy or after too many retries.
+     */
+    fun rescheduleRefreshes(userId: String)
 }
 
 /** The core needs a fork selector for [userId], see [CertificateManager.forkSelectorRequests]. */

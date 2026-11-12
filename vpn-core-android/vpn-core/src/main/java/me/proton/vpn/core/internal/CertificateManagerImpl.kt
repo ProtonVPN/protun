@@ -19,10 +19,13 @@
 
 package me.proton.vpn.core.internal
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.proton.vpn.core.api.CertificateManager
 import me.proton.vpn.core.api.CertificateRefreshResult
@@ -43,7 +46,9 @@ import uniffi.protun.CertificateRefreshResult as ProtunResult
 internal interface ProtunCertificates {
     fun feedSelector(userId: String, selector: ForkSelectorInfo): ProtunResult
     fun forceRefresh(userId: String, invalidate: Boolean): ProtunResult
+    fun runScheduled(userId: String): ProtunResult
     fun nextRefreshAt(userId: String): ULong?
+    fun clearCache(userId: String)
 }
 
 internal class ProtunCertificatesImpl(
@@ -56,7 +61,11 @@ internal class ProtunCertificatesImpl(
     override fun forceRefresh(userId: String, invalidate: Boolean) =
         manager.forceRefresh(userId, cache.cacheFor(userId), invalidate)
 
+    override fun runScheduled(userId: String) = manager.runScheduled(userId, cache.cacheFor(userId))
+
     override fun nextRefreshAt(userId: String) = manager.nextRefreshAt(userId, cache.cacheFor(userId))
+
+    override fun clearCache(userId: String) = manager.clearCache(userId, cache.cacheFor(userId))
 }
 
 /**
@@ -92,7 +101,8 @@ internal interface LocalAgentConnections {
     /** Hands the selector to the active local agent connection of [userId]. False if there is none. */
     fun tryProvideApiForkSelector(userId: String, selector: ForkSelectorInfo): Boolean
 
-    /** Makes the active local agent connection of [userId] replace its certificate. False if there is none. */
+    /** Makes the active local agent connection of [userId] replace its certificate. False if there
+     * is no active connection. */
     fun tryForceRefreshCertificate(userId: String): Boolean
 }
 
@@ -126,13 +136,20 @@ internal class ServiceLocalAgentConnections(
 }
 
 /**
- * The [CertificateManager] of the core: sends what concerns the user's active local agent
+ * Android's [CertificateManager]: sends what concerns the user's active local agent
  * connection to it, and runs the rest with protun outside of the connection.
+ *
+ * Keeps one background job queued per user, at the time protun gives: after each refresh, when a local
+ * agent connection ends (it may have refreshed the certificate) and when the app asks
+ * ([rescheduleRefreshes]). Keeps no list of users: the app's [me.proton.vpn.core.api.CertificateRefreshPolicy] says no for those
+ * not logged in. While a local agent connection is active the job does nothing.
  */
 internal class CertificateManagerImpl(
     private val protunCertificates: ProtunCertificates,
     private val connections: LocalAgentConnections,
+    private val scheduler: CertificateRefreshScheduler,
     private val logger: Logger,
+    private val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : CertificateManager {
 
     // A few requests at most (one per refresh without a session); bounded so that it can't grow while nobody receives.
@@ -145,6 +162,7 @@ internal class CertificateManagerImpl(
         val result = withContext(Dispatchers.IO) { protunCertificates.feedSelector(userId, selector) }
         log("certificate refresh with a fed fork selector: ${result.toLogString()}")
         // No request on failure: a failing selector would loop.
+        afterRefresh(userId, result, requestSelector = false)
         return result.toCoreApi()
     }
 
@@ -154,17 +172,66 @@ internal class CertificateManagerImpl(
             return CertificateRefreshResult.SkippedConnectionActive
         val result = withContext(Dispatchers.IO) { protunCertificates.forceRefresh(userId, invalidate) }
         log("forced certificate refresh: ${result.toLogString()}")
-        requestSelectorIfNeeded(userId, result)
+        afterRefresh(userId, result, requestSelector = true)
         return result.toCoreApi()
     }
 
     override suspend fun nextRefreshAt(userId: String): Date? =
         withContext(Dispatchers.IO) { protunCertificates.nextRefreshAt(userId)?.epochSecondsToDate() }
 
-    private fun requestSelectorIfNeeded(userId: String, result: ProtunResult) {
-        if (result is ProtunResult.SessionNeeded)
-            requests.trySend(ForkSelectorRequest(userId))
+    /**
+     * Queues a job for [userId] unless one is queued or running already or policy rejects it.
+     */
+    override fun rescheduleRefreshes(userId: String) {
+        backgroundScope.launch {
+            protunCertificates.nextRefreshAt(userId)?.let { scheduler.scheduleIfNone(userId, it) }
+        }
+    }
+
+    suspend fun runScheduled(userId: String) {
+        val result = withContext(Dispatchers.IO) { protunCertificates.runScheduled(userId) }
+        log("scheduled certificate refresh: ${result.toLogString()}")
+        afterRefresh(userId, result, requestSelector = true, fromRunningJob = true)
+    }
+
+    /**
+     * A local agent connection of [userId] ended: it may have refreshed the certificate.
+     */
+    fun connectionEnded(userId: String) {
+        backgroundScope.launch { scheduler.schedule(userId, protunCertificates.nextRefreshAt(userId)) }
+    }
+
+    /**
+     * The user logged out: cancels their job and clears their cache. A refresh that runs is
+     * stopped first (in protun), so nothing it stores survives.
+     */
+    suspend fun forget(userId: String) {
+        scheduler.schedule(userId, null)
+        withContext(Dispatchers.IO) { protunCertificates.clearCache(userId) }
+    }
+
+    /** Queues the next job, and asks for a selector if [requestSelector] and the refresh had no session. */
+    private fun afterRefresh(
+        userId: String,
+        result: ProtunResult,
+        requestSelector: Boolean,
+        fromRunningJob: Boolean = false,
+    ) {
+        when (result) {
+            // The connection takes care of it, and reschedules when it ends.
+            ProtunResult.Cancelled, ProtunResult.SkippedConnectionActive -> Unit
+            ProtunResult.SessionNeeded -> if (requestSelector) requests.trySend(ForkSelectorRequest(userId))
+            is ProtunResult.Failed -> result.nextAttemptAt?.let { scheduler.schedule(userId, it, fromRunningJob) }
+            else -> scheduler.schedule(userId, result.nextAttemptAt(), fromRunningJob)
+        }
     }
 
     private fun log(message: String) = logger.log(LogLevel.INFO, message)
+}
+
+private fun ProtunResult.nextAttemptAt(): ULong? = when (this) {
+    is ProtunResult.Success -> nextAttemptAt
+    is ProtunResult.NotDue -> nextAttemptAt
+    is ProtunResult.Failed -> nextAttemptAt
+    else -> null
 }

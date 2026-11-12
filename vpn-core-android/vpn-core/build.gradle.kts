@@ -60,6 +60,11 @@ android {
 
     // Java 11 is used because of dokka issue with publishing with Java 17:
     // https://github.com/Kotlin/dokka/issues/2956
+    testOptions {
+        // android.jar is a stub in unit tests, let calls into it return defaults (e.g. Log).
+        unitTests.isReturnDefaultValues = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
@@ -109,7 +114,10 @@ dependencies {
     implementation(coreLibs.core.ktx)
     implementation(coreLibs.coroutines.core)
     implementation(coreLibs.coroutines.android)
+    implementation(coreLibs.androidx.work.runtime.ktx)
     api(project(rustProviderModule))
+
+    testImplementation(coreLibs.junit)
 }
 
 // Read the crate version from protun's Cargo.toml ([package] version).

@@ -121,6 +121,7 @@ internal object DependencyContainer {
             logger = logger,
             cache = cache,
             coordinator = coordinator,
+            onLocalAgentConnectionEnded = { userId -> certificates?.connectionEnded(userId) },
         )
     }
 
@@ -149,6 +150,7 @@ internal object DependencyContainer {
                     // Checked before reading it: reading creates it, e.g. in a background job.
                     if (connectionManagerLazy.isInitialized()) connectionManager else null
                 },
+                scheduler = WorkManagerCertificateRefreshScheduler(appContext, wallClockMs),
                 logger = logger,
             )
         }
