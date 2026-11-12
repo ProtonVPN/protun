@@ -436,6 +436,39 @@ fn the_connection_accepts_what_the_refresh_stored() {
     }
 }
 
+fn manager(app_version: &str, dir: &TestCoordination) -> Arc<crate::api::cert_refresh::CertificateManager> {
+    crate::api::cert_refresh::CertificateManager::new(
+        crate::api::cert_refresh::CertificateRefreshConfig {
+            user_agent: "agent".into(),
+            app_version: app_version.into(),
+            muon_env: crate::api::connection::MuonEnv::Prod,
+            certificate_duration: None,
+        },
+        dir.0.coordinator.clone(),
+    )
+}
+
+#[test]
+fn the_manager_reports_a_config_the_api_can_not_be_reached_with() {
+    let dir = TestCoordination::new();
+    let boxed: Box<dyn PersistentCache> = Box::new(MemoryCache::default());
+
+    let result = manager("not an app version", &dir).feed_selector("user".into(), boxed, selector("fork"));
+
+    assert!(matches!(result, CertificateRefreshResult::Failed { retryable: false, .. }), "{result:?}");
+}
+
+#[test]
+fn the_manager_skips_the_refresh_while_a_connection_of_the_user_is_active() {
+    let dir = TestCoordination::new();
+    let _connection = dir.connect();
+    let boxed: Box<dyn PersistentCache> = Box::new(MemoryCache::default());
+
+    let result = manager("android-vpn@1.0.0", &dir).feed_selector("user".into(), boxed, selector("fork"));
+
+    assert!(matches!(result, CertificateRefreshResult::SkippedConnectionActive), "{result:?}");
+}
+
 /// Takes the refresh lock, but fails to look for a connection once `checks_ok` checks have passed.
 struct ConnectionCheckFails {
     checks_ok: AtomicUsize,

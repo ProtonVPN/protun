@@ -29,9 +29,6 @@
 //! alongside a connection without local agent, which also lets it reach the API through the tunnel
 //! when the API can't be reached directly.
 
-// The entry points are used once the manager is added.
-#![allow(dead_code, unused_imports)]
-
 mod proton_api;
 mod refresh;
 

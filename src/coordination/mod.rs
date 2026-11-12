@@ -18,9 +18,6 @@
 //! Coordination of connections and certificate refreshes, see [crate::api::coordination] for the
 //! rules: the waiting and polling around a backend, and the file-based backend.
 
-// The refresh side is used once certificate refreshes outside of the connection are added.
-#![allow(dead_code, unused_imports)]
-
 mod file;
 mod guard;
 
