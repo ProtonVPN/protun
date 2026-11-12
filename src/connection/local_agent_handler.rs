@@ -409,13 +409,17 @@ fn update_local_agent_stats_with_estimates(event: &mut Event) {
 }
 
 fn muon_error_event(endpoint: ApiEndpoint, muon_error: muon::error::Error) -> Event {
-    Event::LocalAgentError { error: ErrorEvent::ApiError {
+    Event::LocalAgentError { error: api_error(endpoint, &muon_error) }
+}
+
+pub(crate) fn api_error(endpoint: ApiEndpoint, muon_error: &muon::error::Error) -> ErrorEvent {
+    ErrorEvent::ApiError {
         endpoint,
         http_code: muon_error.http_code().map(Into::into),
         proton_code: muon_error.proton_error_code().map(Into::into),
         message: muon_error.proton_error_reason(),
-        refresh_token_invalid: is_refresh_token_invalid(&muon_error),
-    }}
+        refresh_token_invalid: is_refresh_token_invalid(muon_error),
+    }
 }
 
 const AUTH_REFRESH_TOKEN_INVALID : i64 = 10013;

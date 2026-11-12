@@ -19,6 +19,8 @@
 uniffi::setup_scaffolding!();
 
 pub mod api;
+#[cfg(feature = "local-agent")]
+pub(crate) mod cert_refresh;
 pub(crate) mod connection;
 pub(crate) mod coordination;
 pub(crate) mod utils;

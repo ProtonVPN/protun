@@ -25,6 +25,9 @@ pub mod windows;
 pub mod connection_unix;
 
 #[cfg(feature = "local-agent")]
+pub mod cert_refresh;
+
+#[cfg(feature = "local-agent")]
 pub mod local_agent;
 
 #[cfg(feature = "test_utils")]
