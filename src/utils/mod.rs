@@ -19,4 +19,5 @@
 pub(crate) mod windows;
 
 pub(crate) mod common;
+pub(crate) mod hash;
 pub(crate) mod vector;

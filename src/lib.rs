@@ -20,4 +20,5 @@ uniffi::setup_scaffolding!();
 
 pub mod api;
 pub(crate) mod connection;
+pub(crate) mod coordination;
 pub(crate) mod utils;

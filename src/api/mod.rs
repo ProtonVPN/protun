@@ -31,6 +31,7 @@ pub mod local_agent;
 pub mod test_utils;
 
 pub mod connection;
+pub mod coordination;
 pub mod events;
 pub mod logger;
 pub mod state;
