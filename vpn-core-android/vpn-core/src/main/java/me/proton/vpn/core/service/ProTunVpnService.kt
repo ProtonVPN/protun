@@ -40,6 +40,7 @@ import me.proton.vpn.core.api.InitialConfig
 import me.proton.vpn.core.api.InterfaceConfig
 import me.proton.vpn.core.api.InvalidateRequest
 import me.proton.vpn.core.api.LocalAgentSettings
+import me.proton.vpn.core.api.LocalServiceKind
 import me.proton.vpn.core.api.Logger
 import me.proton.vpn.core.api.PacketCaptureInfo
 import me.proton.vpn.core.api.Peer
@@ -53,6 +54,7 @@ import uniffi.protun.EventCallback
 import uniffi.protun.LogLevel
 import uniffi.protun.SocketProtector
 import java.lang.ref.WeakReference
+import java.net.InetAddress
 
 internal interface ProTunVpnServiceCallback {
     fun onStateChanged(state: VpnState)
@@ -188,6 +190,14 @@ internal class ProTunVpnService : VpnService() {
                                 is VpnAction.Update.ApiSelector ->
                                     manager.provideApiForkSelector(vpnAction.selector)
 
+                                is VpnAction.Update.LocalServiceDecision ->
+                                    manager.decideLocalServiceConnection(
+                                        vpnAction.service,
+                                        vpnAction.peerIp,
+                                        vpnAction.peerPort,
+                                        vpnAction.accepted,
+                                    )
+
                                 is VpnAction.Update.InvalidateCertificate ->
                                     manager.invalidateCertificate(vpnAction.userId)
                             }
@@ -260,6 +270,12 @@ internal class ProTunVpnService : VpnService() {
             @Parcelize data class PacketCapture(val packetCaptureInfo: PacketCaptureInfo?) : Update
             @Parcelize data class Settings(val settings: LocalAgentSettings) : Update
             @Parcelize data class ApiSelector(val selector: ForkSelectorInfo) : Update
+            @Parcelize data class LocalServiceDecision(
+                val service: LocalServiceKind,
+                val peerIp: InetAddress,
+                val peerPort: UShort,
+                val accepted: Boolean,
+            ) : Update
             @Parcelize data object RequestConnectionStats : Update
             @Parcelize data object RequestLocalAgentStats : Update
             @Parcelize data class InvalidateCertificate(val userId: String) : Update
@@ -275,6 +291,7 @@ internal class ProTunVpnService : VpnService() {
             is Update.PacketCapture -> "Update.PacketCapture"
             is Update.Settings -> "Update.Settings"
             is Update.ApiSelector -> "Update.ApiSelector"
+            is Update.LocalServiceDecision -> "Update.LocalServiceDecision"
             Update.RequestConnectionStats -> "Update.RequestConnectionStats"
             Update.RequestLocalAgentStats -> "Update.RequestLocalAgentStats"
             is Update.InvalidateCertificate -> "Update.InvalidateCertificate"

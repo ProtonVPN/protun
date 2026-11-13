@@ -49,6 +49,7 @@ import me.proton.vpn.core.api.InitialConfig
 import me.proton.vpn.core.api.InterfaceConfig
 import me.proton.vpn.core.api.InvalidateRequest
 import me.proton.vpn.core.api.LocalAgentSettings
+import me.proton.vpn.core.api.LocalServiceKind
 import me.proton.vpn.core.api.Logger
 import me.proton.vpn.core.api.PacketCaptureInfo
 import me.proton.vpn.core.api.Peer
@@ -66,6 +67,7 @@ import me.proton.vpn.core.service.ProTunVpnServiceCallback
 import uniffi.protun.CacheKey
 import uniffi.protun.Event
 import uniffi.protun.LogLevel
+import java.net.InetAddress
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -193,6 +195,12 @@ internal class ProtonVpnConnectionManagerImpl(
     override fun updateApiSelector(selector: ForkSelectorInfo) {
         mainScope.launch {
             sendAction(ProTunVpnService.VpnAction.Update.ApiSelector(selector))
+        }
+    }
+
+    override fun decideLocalServiceConnection(service: LocalServiceKind, peerIp: InetAddress, peerPort: UShort, accepted: Boolean) {
+        mainScope.launch {
+            sendAction(ProTunVpnService.VpnAction.Update.LocalServiceDecision(service, peerIp, peerPort, accepted))
         }
     }
 

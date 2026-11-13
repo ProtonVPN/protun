@@ -31,6 +31,7 @@ import me.proton.vpn.core.api.InterfaceConfig
 import me.proton.vpn.core.api.InterfaceState
 import me.proton.vpn.core.api.InvalidateRequest
 import me.proton.vpn.core.api.LocalAgentSettings
+import me.proton.vpn.core.api.LocalServiceKind
 import me.proton.vpn.core.api.Logger
 import me.proton.vpn.core.api.PacketCaptureInfo
 import me.proton.vpn.core.api.Peer
@@ -52,6 +53,7 @@ import uniffi.protun.LogLevel
 import uniffi.protun.StateChangedCallback
 import uniffi.protun.TunStreamInfo
 import java.lang.ref.WeakReference
+import java.net.InetAddress
 import java.util.Date
 
 internal class ConnectionManager(
@@ -240,6 +242,15 @@ internal class ConnectionManager(
 
     fun provideApiForkSelector(selector: ForkSelectorInfo) {
         activeConnection?.connection?.provideApiForkSelector(selector.toUniFFI())
+    }
+
+    fun decideLocalServiceConnection(service: LocalServiceKind, peerIp: InetAddress, peerPort: UShort, accepted: Boolean) {
+        activeConnection?.connection?.localServiceDecideConnectionAccepted(
+            service = service.toUniFFI(),
+            peerIp = peerIp.hostAddress ?: "",
+            peerPort = peerPort,
+            decision = accepted,
+        )
     }
 
     fun invalidateCertificate(userId: String) {

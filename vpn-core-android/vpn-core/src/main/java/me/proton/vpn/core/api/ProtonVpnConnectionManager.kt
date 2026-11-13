@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.parcelize.Parcelize
 import java.io.File
+import java.net.InetAddress
 import java.time.Duration
 
 /**
@@ -73,6 +74,16 @@ interface ProtonVpnConnectionManager {
     fun updateLocalAgentSettings(localAgentSettings: LocalAgentSettings)
     fun updateApiSelector(selector: ForkSelectorInfo)
     fun updatePeers(peers: List<Peer>)
+
+    /**
+     * Reply to [VpnConnectionEvent.LocalServiceAuthorizationRequested]: decide whether the peer
+     * is allowed to connect to [service]. `true` allows the connection, `false` kills it.
+     *
+     * If no decision is delivered within about 1 second of the event the connection is
+     * automatically denied.
+     */
+    fun decideLocalServiceConnection(service: LocalServiceKind, peerIp: InetAddress, peerPort: UShort, accepted: Boolean)
+
 
     /**
      * Enable or disable packet capture of VPN traffic. When enabled, VPN traffic will be logged

@@ -30,6 +30,7 @@ import me.proton.vpn.core.api.InterfaceError
 import me.proton.vpn.core.api.InterfaceState
 import me.proton.vpn.core.api.LocalAgentSettingType
 import me.proton.vpn.core.api.LocalAgentStats
+import me.proton.vpn.core.api.LocalServiceKind
 import me.proton.vpn.core.api.NetShieldLevel
 import me.proton.vpn.core.api.PacketCaptureStopReason
 import me.proton.vpn.core.api.PacketCaptureFile
@@ -62,6 +63,7 @@ import uniffi.protun.PeerInfo
 import uniffi.protun.Protocol
 import java.io.File
 import java.net.InetSocketAddress
+import java.net.InetAddress
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -263,9 +265,23 @@ fun uniffi.protun.LocalAgentSettingType.toCoreApi(): LocalAgentSettingType = whe
     uniffi.protun.LocalAgentSettingType.RANDOM_NAT -> LocalAgentSettingType.RandomNat
 }
 
+fun uniffi.protun.PvpnClientLocalServiceKind.toCoreApi(): LocalServiceKind = when (this) {
+    uniffi.protun.PvpnClientLocalServiceKind.OUT_OF_TUNNEL_PROXY -> LocalServiceKind.OutOfTunnelProxy
+}
+
+fun LocalServiceKind.toUniFFI(): uniffi.protun.PvpnClientLocalServiceKind = when (this) {
+    LocalServiceKind.OutOfTunnelProxy -> uniffi.protun.PvpnClientLocalServiceKind.OUT_OF_TUNNEL_PROXY
+}
+
 fun Event.toCoreApi(): VpnConnectionEvent? = when (this) {
     is Event.ConnectionStats -> null // ConnectionStats are exposed in a dedicated flow, not as events
     is Event.LocalAgentStats -> null // LocalAgentStats are exposed in localAgentStats flow, not as events
+    is Event.LocalServiceAuthorizationRequested -> VpnConnectionEvent.LocalServiceAuthorizationRequested(
+        service = service.toCoreApi(),
+        // The IP comes as a literal address string from the native side (no DNS lookup is performed).
+        peerIp = InetAddress.getByName(peerIp),
+        peerPort = peerPort,
+    )
     is Event.PacketCaptureStarted -> VpnConnectionEvent.PacketCaptureStarted(info.toCoreApi())
     is Event.PacketCaptureStopped -> VpnConnectionEvent.PacketCaptureStopped(reason.toCoreApi())
     is Event.LocalAgentError -> VpnConnectionEvent.Error(error.toCoreApi())

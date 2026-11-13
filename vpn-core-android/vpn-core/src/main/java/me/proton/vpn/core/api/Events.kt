@@ -21,6 +21,7 @@ package me.proton.vpn.core.api
 
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
+import java.net.InetAddress
 
 /**
  * Events related to VPN connection. (available via [ProtonVpnConnectionManager.events])
@@ -30,6 +31,28 @@ sealed interface VpnConnectionEvent : Parcelable {
     data class PacketCaptureStarted(val info: PacketCaptureInfo) : VpnConnectionEvent
     data class PacketCaptureStopped(val reason: PacketCaptureStopReason) : VpnConnectionEvent
     data class Error(val error: VpnErrorEvent) : VpnConnectionEvent
+
+    /**
+     * A local service (e.g. [LocalServiceKind.OutOfTunnelProxy]) received an incoming connection
+     * from [peerIp]:[peerPort]. The app should decide whether the peer is allowed to use the
+     * service (e.g. by finding which process the peer socket belongs to and checking a whitelist)
+     * and reply via [ProtonVpnConnectionManager.decideLocalServiceConnection].
+     *
+     * If no reply is received within about 1 second the connection is automatically denied.
+     */
+    data class LocalServiceAuthorizationRequested(
+        val service: LocalServiceKind,
+        val peerIp: InetAddress,
+        val peerPort: UShort,
+    ) : VpnConnectionEvent
+}
+
+/**
+ * Kind of local service hosted by the VPN connection.
+ */
+enum class LocalServiceKind {
+    /** SOCKS proxy listening outside of the tunnel, providing access to the local network. */
+    OutOfTunnelProxy
 }
 
 @Parcelize

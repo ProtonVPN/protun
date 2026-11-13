@@ -92,6 +92,18 @@ class MainViewModel @Inject constructor(
     init {
         connectionManager.events.onEach { event ->
             when (event) {
+                is VpnConnectionEvent.LocalServiceAuthorizationRequested -> {
+                    // The sample app simply accepts every local-service peer. A real app should
+                    // verify the peer (e.g. match the socket to a whitelisted process) before
+                    // accepting. If no decision is sent quickly the connection is auto-denied.
+                    connectionManager.decideLocalServiceConnection(
+                        service = event.service,
+                        peerIp = event.peerIp,
+                        peerPort = event.peerPort,
+                        accepted = true,
+                    )
+                    events.emit(ShowMessage("Local service authorization: accepted connection from ${event.peerIp}:${event.peerPort}"))
+                }
                 is VpnConnectionEvent.PacketCaptureStarted ->
                     events.emit(ShowMessage("Packet capture started: ${event.info.file}"))
                 is VpnConnectionEvent.PacketCaptureStopped ->
