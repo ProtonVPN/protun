@@ -15,12 +15,17 @@
 // You should have received a copy of the GNU General Public License
 // along with ProtonVPN.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::{fs, thread, time::Duration};
 use std::io::Read;
 use std::os::fd::{IntoRawFd, RawFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::atomic::{AtomicBool, Ordering};
+use pvpnclient::{LocalServiceFromNativeSide, LocalServiceKind, LocalServiceToNativeSide};
+
 use crate::api::state::{ConnectionState, InterfaceState, PeerConnectionWaitReason};
+use crate::api::tests::dummy_protocol::DummyLocalServicesScript;
+use crate::api::tests::test_helpers::prepare_connection_test_with_local_services_script;
 use crate::api::{
     connection::ConnectivityEvent,
     state::{PeerConnectionInfo, Protocol},
@@ -32,7 +37,9 @@ use crate::api::{
     },
 };
 use crate::api::connection::{ConfigUpdate, FileWriteMode, IpAddress, PcapFile, PcapFileInfo, TunStreamInfo};
-use crate::api::events::{CaptureStopReason, Event};
+use crate::api::events::{CaptureStopReason, Event, PvpnClientLocalServiceKind};
+
+const DNS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::from_octets([8, 8, 8, 8])), 53);
 
 /// Set of integration tests using:
 /// - Real [Streams], [Connection] and [PvpnConnection] under test
@@ -491,6 +498,7 @@ fn connect_after_host_fails_to_protect_socket() {
     let mut helper = prepare_connection_test_with(
         vec![udp_server_peer], client_private_key, true, true, None,
         Some(Box::new(move |_| failed_once.swap(true, Ordering::Relaxed))),
+        Default::default()
     );
 
     // expect "connecting" state without any peer, as the socket was not opened
@@ -652,7 +660,7 @@ fn connect_with_packet_capture() {
     let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
     let path = pcap_path("connect_with_capture");
     let mut helper = prepare_connection_test_with(
-        vec![udp_server_peer], client_private_key, true, true, Some(pcap_file_info(&path, None)), None,
+        vec![udp_server_peer], client_private_key, true, true, Some(pcap_file_info(&path, None)), None, Default::default()
     );
 
     helper.expect_event_within(EVENT_TIMEOUT, |event| is_capture_started(event, &path));
@@ -767,4 +775,73 @@ fn request_stats_while_connected() {
     ));
 
     helper.connection.disconnect_and_wait();
+}
+
+
+#[test_log::test]
+fn local_services_dns_server_setting_correctly_forwarded_to_libpvpnclient() {
+    let local_services_script = DummyLocalServicesScript::default();
+    let client_private_key = [1; 32];
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut helper = prepare_connection_test_with_local_services_script(vec![udp_server_peer], client_private_key, true, true, local_services_script.clone());
+        
+    helper.connection.local_service_set_out_of_tunnel_dns_server(DNS.ip().into(), DNS.port());
+    // needed so that ProTUN re-polls the local service data channel.
+    helper.accept_and_verify_udp_connection(&udp_server_socket);
+    
+    assert!(matches!(
+        local_services_script.next_from_native_side().unwrap(),
+        LocalServiceFromNativeSide::SetSocksDnsServer(dns) if dns == DNS));
+}
+
+#[test_log::test]
+fn local_services_connection_request_correctly_forwarded_to_protun() {
+    let local_services_script = DummyLocalServicesScript::default();
+    let client_private_key = [1; 32];
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut helper = prepare_connection_test_with_local_services_script(vec![udp_server_peer], client_private_key, true, true, local_services_script.clone());
+
+    local_services_script.enqueue_to_native_side(LocalServiceToNativeSide::ClientAuthorizationRequest { service: LocalServiceKind::SSOProxy, client: DNS });
+    helper.accept_and_verify_udp_connection(&udp_server_socket);
+
+    helper.expect_event(|e| match e {
+        Event::LocalServiceAuthorizationRequested { service, peer_ip, peer_port } => {
+            *service == PvpnClientLocalServiceKind::OutOfTunnelProxy && peer_ip.0 == DNS.ip() && *peer_port == DNS.port()
+        },
+        _ => false
+    });
+}
+
+#[test_log::test]
+fn local_services_connection_request_allowed_correctly_forwarded_to_libpvpnclient() {
+    let local_services_script = DummyLocalServicesScript::default();
+    let client_private_key = [1; 32];
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut helper = prepare_connection_test_with_local_services_script(vec![udp_server_peer], client_private_key, true, true, local_services_script.clone());
+
+    helper.connection.local_service_decide_connection_accepted(PvpnClientLocalServiceKind::OutOfTunnelProxy, DNS.ip().into(), DNS.port(), true);
+    helper.accept_and_verify_udp_connection(&udp_server_socket);
+
+    assert!(matches!(
+        local_services_script.next_from_native_side().unwrap(),
+        LocalServiceFromNativeSide::ClientAuthorizationReply { service, client, allowed } if matches!(service, LocalServiceKind::SSOProxy) && client == DNS && allowed
+        )
+    );
+}
+
+#[test_log::test]
+fn local_services_connection_request_denied_correctly_forwarded_to_libpvpnclient() {
+    let local_services_script = DummyLocalServicesScript::default();
+    let client_private_key = [1; 32];
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut helper = prepare_connection_test_with_local_services_script(vec![udp_server_peer], client_private_key, true, true, local_services_script.clone());
+
+    helper.connection.local_service_decide_connection_accepted(PvpnClientLocalServiceKind::OutOfTunnelProxy, DNS.ip().into(), DNS.port(), false);
+    helper.accept_and_verify_udp_connection(&udp_server_socket);
+
+    assert!(matches!(
+        local_services_script.next_from_native_side().unwrap(),
+        LocalServiceFromNativeSide::ClientAuthorizationReply { service, client, allowed } if matches!(service, LocalServiceKind::SSOProxy) && client == DNS && !allowed
+        )
+    );
 }

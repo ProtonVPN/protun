@@ -27,6 +27,7 @@ use std::time::Instant;
 use mio::net::UdpSocket;
 use pvpnclient::LocalAgentMessage;
 
+use crate::api::tests::dummy_protocol::DummyLocalServicesScript;
 use crate::{
     api::{
         connection::{
@@ -212,7 +213,17 @@ pub(crate) fn prepare_connection_test(
     network_available: bool,
     create_tun: bool,
 ) -> ConnectionTestHelper {
-    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None)
+    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None, Default::default())
+}
+
+pub(crate) fn prepare_connection_test_with_local_services_script(
+    peers: Vec<PeerInfo>,
+    private_key: [u8; 32],
+    network_available: bool,
+    create_tun: bool,
+    local_services_script: DummyLocalServicesScript,
+) -> ConnectionTestHelper {
+    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None, local_services_script)
 }
 
 /// Variant of [prepare_connection_test] with the optional parts of an app's
@@ -224,6 +235,7 @@ pub(crate) fn prepare_connection_test_with(
     create_tun: bool,
     pcap_file: Option<PcapFileInfo>,
     socket_protector: Option<Box<dyn SocketProtector>>,
+    local_services_script: DummyLocalServicesScript
 ) -> ConnectionTestHelper {
     let _ = env_logger::builder().is_test(true).try_init();
 
@@ -265,6 +277,7 @@ pub(crate) fn prepare_connection_test_with(
                 config.connection_mode.to_pvpn_client_mode(&cache).unwrap(),
                 monotonic_clock_clone.clone(),
                 realtime_clock_clone.clone(),
+                local_services_script,
                 #[cfg(feature = "local-agent")]
                 DummyLocalAgentScript::new_empty()
             ));
@@ -431,6 +444,7 @@ pub(crate) fn prepare_local_agent_connection_test(
                     config.connection_mode.to_pvpn_client_mode(&cache).unwrap(),
                     monotonic_clock_clone.clone(),
                     realtime_clock_clone.clone(),
+                    Default::default(),
                     script_clone
                 )
             );

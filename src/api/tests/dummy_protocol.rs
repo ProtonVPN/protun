@@ -17,8 +17,7 @@
 
 use std::{collections::VecDeque, net::SocketAddr, num::NonZero, sync::{Arc, Mutex}, time::Duration};
 use std::collections::HashMap;
-use log::debug;
-use pvpnclient::{Action, ActionKind, Deadline, Settings, StreamId, TunnelInfo};
+use pvpnclient::{Action, ActionKind, Deadline, LocalServiceFromNativeSide, LocalServiceToNativeSide, Settings, StreamId, TunnelInfo};
 #[cfg(feature = "local-agent")]
 use pvpnclient::{LocalAgentAction, LocalAgentMessage};
 use pvpnclient::action::OpenStream;
@@ -90,6 +89,28 @@ pub(crate) enum DummyConnectionState {
     Connected(SystemTime)
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct DummyLocalServicesScript {
+    inner: Arc<Mutex<DummyLocalServicesScriptInner>>
+}
+
+impl DummyLocalServicesScript {
+    pub fn next_from_native_side(&self) -> Option<LocalServiceFromNativeSide> {
+        self.inner.lock().unwrap().from_native_side.pop_front()
+    }
+
+    pub fn enqueue_to_native_side(&self, message: LocalServiceToNativeSide) {
+        self.inner.lock().unwrap().to_native_side.push_back(message)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DummyLocalServicesScriptInner {
+    from_native_side: VecDeque<LocalServiceFromNativeSide>,
+    to_native_side: VecDeque<LocalServiceToNativeSide>,
+}
+
+
 /// Shared, test-side handle that lets a test push [LocalAgentMessage]s into the dummy and observe
 /// the [LocalAgentAction]s the connection loop pushes back.
 #[cfg(feature = "local-agent")]
@@ -144,14 +165,17 @@ pub(crate) struct DummyPvpnClient {
     failed_connections: Vec<ConnectionInfo>,
     packet_capture_enabled: bool,
     stats: TunnelStats,
+    local_services_script: DummyLocalServicesScript, 
     #[cfg(feature = "local-agent")]
     local_agent_script: DummyLocalAgentScript,
+
 }
 impl DummyPvpnClient {
     pub(crate) fn new(
         mode: PvpnClientMode,
         monotonic_clock: TestMonotonicClock,
         realtime_clock: TestRealtimeClock,
+        local_services_script: DummyLocalServicesScript,
         #[cfg(feature = "local-agent")]
         local_agent_script: DummyLocalAgentScript,
     ) -> Self {
@@ -173,6 +197,7 @@ impl DummyPvpnClient {
             failed_connections: Vec::new(),
             packet_capture_enabled: false,
             stats: TunnelStats::default(),
+            local_services_script,
             #[cfg(feature = "local-agent")]
             local_agent_script,
         }
@@ -448,11 +473,11 @@ impl PvpnClient for DummyPvpnClient {
     }
 
     fn push_local_service(&mut self, action: pvpnclient::LocalServiceFromNativeSide) {
-        debug!("Got action to push = {action:?}")
+        self.local_services_script.inner.lock().unwrap().from_native_side.push_back(action);
     }
 
     fn pull_local_service(&mut self) -> Option<pvpnclient::LocalServiceToNativeSide> {
-        None
+        self.local_services_script.inner.lock().unwrap().to_native_side.pop_front()
     }
 }
 

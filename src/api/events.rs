@@ -64,7 +64,7 @@ pub enum Event {
 
 
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum PvpnClientLocalServiceKind {
     OutOfTunnelProxy
 }
