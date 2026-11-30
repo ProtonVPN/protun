@@ -18,7 +18,8 @@
 use crate::api::connection::{ConfigUpdate, PersistentCache, TunStreamInfo};
 use crate::connection::mio::streams::{MioStream, TunStreamUnixType};
 use crate::connection::pvpn_connection::PvpnDependencies;
-use crate::connection::time::{ClientMonotonicFactory, ClientRealtimeFactory, MonotonicClock, RealtimeClock};
+use crate::connection::time::{ClientMonotonicFactory, ClientRealtimeFactory, MonotonicClock};
+use crate::utils::time::RealtimeClock;
 use crate::{
     api::connection::{Connection, EventCallback, InitialConnectionConfig, StateChangedCallback},
     connection::{mio::{socket_factory_unix::SocketFactoryUnix, streams::MioStreams}, pvpn_client::PvpnClientImpl},
@@ -26,7 +27,6 @@ use crate::{
 use mio::Poll;
 use pvpnclient::os_interface::rand::CryptoSeedProvider;
 use std::io;
-use pvpnclient::os_interface::time::{SinceEpoch, SystemTimeFactory};
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl Connection {
@@ -106,7 +106,8 @@ fn create_pvpn_dependencies(
     cache: Box<dyn PersistentCache>,
 ) -> Result<PvpnDependencies, io::Error> {
     let monotonic_factory = ClientMonotonicFactory::new();
-    let realtime_factory = ClientRealtimeFactory::new();
+    let realtime_clock = RealtimeClock::system();
+    let realtime_factory = ClientRealtimeFactory::new(realtime_clock.clone());
 
     let socket_factory =
         Box::new(SocketFactoryUnix::new(socket_protector, monotonic_factory.clone()));
@@ -137,7 +138,7 @@ fn create_pvpn_dependencies(
             state_change_callback,
             event_callback,
             monotonic_clock: MonotonicClock(Box::new(move || monotonic_factory.duration_since_initial())),
-            realtime_clock: RealtimeClock(Box::new(move || realtime_factory.now().duration_since_epoch())),
+            realtime_clock,
             cache,
         }
     )

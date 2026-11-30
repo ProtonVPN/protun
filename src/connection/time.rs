@@ -18,25 +18,23 @@
 use std::time::Duration;
 use pvpnclient::os_interface::time::{FromDuration, Instant, InstantFactory, Monotonic, SystemTime, SystemTimeFactory};
 
-pub(crate) struct RealtimeClock(pub Box<dyn Fn() -> Duration>);
+use crate::utils::time::RealtimeClock;
+
 pub(crate) struct MonotonicClock(pub Box<dyn Fn() -> Duration>);
 
 #[derive(Clone)]
-pub(crate) struct ClientRealtimeFactory;
+pub(crate) struct ClientRealtimeFactory(RealtimeClock);
 impl SystemTimeFactory for ClientRealtimeFactory {
     type SystemTime = SystemTime;
 
     fn now(&self) -> Self::SystemTime {
-        let duration = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("Invalid SystemTime value");
-        SystemTime::from_duration(duration)
+        SystemTime::from_duration(self.0.now())
     }
 }
 
 impl ClientRealtimeFactory {
-    pub(crate) fn new() -> Self {
-        Self {}
+    pub(crate) fn new(clock: RealtimeClock) -> Self {
+        Self(clock)
     }
 }
 

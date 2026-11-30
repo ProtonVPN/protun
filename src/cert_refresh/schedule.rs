@@ -32,7 +32,7 @@
 //! Times are seconds since the Unix epoch. The certificate's are on the API's clock and compared
 //! with the device's as they are: a skewed device clock only shifts when refreshes happen.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use proton_vpn_rcrl::Certificate;
 use pvpnclient::LocalAgentCertificate;
@@ -112,10 +112,6 @@ impl CertificateTimes {
 /// loop on a failure that persists (e.g. a server error).
 pub(crate) fn next_refresh_without_certificate_after_failure(now: u64, retry_after: Option<Duration>) -> u64 {
     (now + REFRESH_GAP.as_secs()).max(now.saturating_add(retry_after.map_or(0, |d| d.as_secs())))
-}
-
-pub(crate) fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Some(refresh_at) when certificate in [cache] is not due yet, otherwise [None].

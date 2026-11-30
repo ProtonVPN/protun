@@ -24,6 +24,7 @@ use crate::api::connection::{CertificateDuration, ForkSelectorInfo, MuonEnv, Per
 use crate::api::coordination::{Coordination, Coordinator};
 use crate::api::events::ErrorEvent;
 use crate::cert_refresh::{schedule, ProtonApi, Trigger, refresh_with};
+use crate::utils::time::RealtimeClock;
 
 /// What a refresh needs to ask the API for a certificate. Separate from the connection: a
 /// `LocalAgent` connection brings its own (see `ConnectionMode::LocalAgent`), so the app should
@@ -115,6 +116,7 @@ pub struct CertificateManager {
     config: CertificateRefreshConfig,
     coordinator: Arc<Coordinator>,
     refresh_policy: Box<dyn RefreshPolicy>,
+    realtime: RealtimeClock,
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -131,7 +133,7 @@ impl CertificateManager {
         coordinator: Arc<Coordinator>,
         refresh_policy: Box<dyn RefreshPolicy>,
     ) -> Arc<Self> {
-        Arc::new(Self { config, coordinator, refresh_policy })
+        Self::with_clock(config, coordinator, refresh_policy, RealtimeClock::system())
     }
 
     /// When to run [CertificateManager::run_scheduled] for the user. [None] when the [RefreshPolicy]
@@ -141,7 +143,7 @@ impl CertificateManager {
         if !self.refresh_policy.should_schedule_refresh(user_id.clone()) {
             return None;
         }
-        Some(schedule::CertificateTimes::from_cache(cache.as_ref()).map_or_else(schedule::now, |times| times.refresh_at))
+        Some(schedule::CertificateTimes::from_cache(cache.as_ref()).map_or_else(|| self.realtime.now_secs(), |times| times.refresh_at))
     }
 
     /// The scheduled job: refreshes with the stored session once the stored certificate's refresh
@@ -153,7 +155,7 @@ impl CertificateManager {
         if !self.refresh_policy.should_schedule_refresh(user_id.to_owned()) {
             return CertificateRefreshResult::Disabled;
         }
-        match schedule::not_due(cache.as_ref(), schedule::now()) {
+        match schedule::not_due(cache.as_ref(), self.realtime.now_secs()) {
             Some(next_attempt_at) => CertificateRefreshResult::NotDue { next_attempt_at },
             // Checked again once no other refresh of the user runs.
             None => self.run_with_proton_api(user_id, cache, Trigger::Scheduled),
@@ -208,11 +210,21 @@ impl CertificateManager {
 }
 
 impl CertificateManager {
+    /// [CertificateManager::new] with the given clock, e.g. the one a test runs its connection on.
+    pub(crate) fn with_clock(
+        config: CertificateRefreshConfig,
+        coordinator: Arc<Coordinator>,
+        refresh_policy: Box<dyn RefreshPolicy>,
+        realtime: RealtimeClock,
+    ) -> Arc<Self> {
+        Arc::new(Self { config, coordinator, refresh_policy, realtime })
+    }
+
     fn run_with_proton_api(&self, user_id: String, cache: Box<dyn PersistentCache>, trigger: Trigger) -> CertificateRefreshResult {
         let coordination = Coordination { coordinator: self.coordinator.clone(), user_id };
         let cache: Arc<dyn PersistentCache> = cache.into();
         let api = ProtonApi::new(&self.config, cache.clone());
-        let result = refresh_with(&coordination, api, cache.as_ref(), trigger, schedule::now);
+        let result = refresh_with(&coordination, api, cache.as_ref(), trigger, || self.realtime.now_secs());
         // Asked after the refresh: it may have taken a while.
         if self.refresh_policy.should_schedule_refresh(coordination.user_id) { result } else { result.unscheduled() }
     }

@@ -34,7 +34,7 @@ use crate::{
         state::{PeerConnectionInfo, Protocol},
     },
     connection::{pvpn_client::PvpnClient, streams::{PendingWrite, PollResult, PollWaker, StreamResult, Streams, WouldBlock}},
-    connection::time::{MonotonicClock, RealtimeClock}
+    connection::time::MonotonicClock, utils::time::RealtimeClock
 };
 use crate::api::connection::{PersistentCache, ConnectionMode, ConnectivityEvent, EventCallback, PcapFileInfo, StateChangedCallback, IpAddress, CacheKey, ConfigUpdate, SniStrategy};
 use crate::api::events::{CaptureStopReason, Event};

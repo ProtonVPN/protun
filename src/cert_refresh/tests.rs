@@ -20,11 +20,13 @@ use crate::api::connection::ConnectionMode;
 use crate::api::coordination::Coordinator;
 use crate::coordination::ActiveConnection;
 use crate::connection::pvpn_client::PvpnClientMode;
+use crate::utils::time::RealtimeClock;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 // nosemgrep
 pub(super) const CERT: &[u8] = b"-----BEGIN CERTIFICATE-----
@@ -480,7 +482,7 @@ fn manager_with_policy(
     dir: &TestCoordination,
     schedule: Arc<AtomicBool>,
 ) -> Arc<crate::api::cert_refresh::CertificateManager> {
-    crate::api::cert_refresh::CertificateManager::new(
+    crate::api::cert_refresh::CertificateManager::with_clock(
         crate::api::cert_refresh::CertificateRefreshConfig {
             user_agent: "agent".into(),
             app_version: app_version.into(),
@@ -489,6 +491,7 @@ fn manager_with_policy(
         },
         dir.0.coordinator.clone(),
         Box::new(SwitchedPolicy(schedule)),
+        RealtimeClock::new(|| Duration::from_secs(NOW)),
     )
 }
 
@@ -716,6 +719,18 @@ fn a_scheduled_refresh_that_waited_reads_the_time_after_the_wait() {
 }
 
 #[test]
+fn the_scheduled_refresh_follows_the_managers_clock() {
+    let dir = TestCoordination::new();
+    let manager = manager("android-vpn@1.0.0", &dir);
+    let cache = MemoryCache::default();
+    with_certificate(&cache);
+
+    let result = manager.run_scheduled("user".into(), Box::new(cache));
+
+    assert!(matches!(result, CertificateRefreshResult::NotDue { next_attempt_at: REFRESH_AT }), "not due at the manager's time: {result:?}");
+}
+
+#[test]
 fn nothing_is_scheduled_while_the_policy_says_no() {
     let dir = TestCoordination::new();
     let schedule = Arc::new(AtomicBool::new(true));
@@ -726,9 +741,8 @@ fn nothing_is_scheduled_while_the_policy_says_no() {
         Box::new(cache)
     };
     assert_eq!(manager.next_refresh_at("user".into(), cache()), Some(REFRESH_AT));
-    let before = schedule::now();
     let without_certificate = manager.next_refresh_at("user".into(), Box::new(MemoryCache::default()));
-    assert!(without_certificate.is_some_and(|at| at >= before && at <= schedule::now()), "due now: {without_certificate:?}");
+    assert_eq!(without_certificate, Some(NOW), "due now");
 
     // Asked each time: no need to tell the manager.
     schedule.store(false, Ordering::Relaxed);

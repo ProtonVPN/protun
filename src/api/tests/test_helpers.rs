@@ -54,7 +54,8 @@ use super::test_clocks::{TestMonotonicClock, TestRealtimeClock};
 use crate::api::local_agent::LocalAgentSettings;
 #[cfg(feature = "local-agent")]
 use crate::api::tests::dummy_protocol::DummyLocalAgentScript;
-use crate::connection::time::{ClientMonotonicFactory, MonotonicClock, RealtimeClock};
+use crate::connection::time::{ClientMonotonicFactory, MonotonicClock};
+use crate::utils::time::RealtimeClock;
 
 pub(crate) struct TestEventCallback {
     sender: mpsc::Sender<Event>,
@@ -292,7 +293,7 @@ pub(crate) fn prepare_connection_test_with(
                 client,
                 state_change_callback,
                 event_callback,
-                realtime_clock: RealtimeClock(Box::new(move || realtime_clock_clone.now())),
+                realtime_clock: RealtimeClock::new(move || realtime_clock_clone.now()),
                 monotonic_clock: MonotonicClock(Box::new(move || monotonic_clock_clone.now())),
                 cache,
             })
@@ -460,7 +461,7 @@ pub(crate) fn prepare_local_agent_connection_test(
                 client,
                 state_change_callback,
                 event_callback,
-                realtime_clock: RealtimeClock(Box::new(move || realtime_clock_clone.now())),
+                realtime_clock: RealtimeClock::new(move || realtime_clock_clone.now()),
                 monotonic_clock: MonotonicClock(Box::new(move || monotonic_clock_clone.now())),
                 cache,
             })
