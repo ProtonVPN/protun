@@ -21,7 +21,7 @@ use std::io::Read;
 use std::os::fd::{IntoRawFd, RawFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::atomic::{AtomicBool, Ordering};
-use pvpnclient::{LocalServiceFromNativeSide, LocalServiceKind, LocalServiceToNativeSide};
+use pvpnclient::{CaptivePortalCanaryKind, LocalServiceFromNativeSide, LocalServiceKind, LocalServiceToNativeSide};
 
 use crate::api::state::{ConnectionState, InterfaceState, PeerConnectionWaitReason};
 use crate::api::tests::dummy_protocol::DummyLocalServicesScript;
@@ -36,7 +36,7 @@ use crate::api::{
         },
     },
 };
-use crate::api::connection::{ConfigUpdate, FileWriteMode, IpAddress, PcapFile, PcapFileInfo, TunStreamInfo};
+use crate::api::connection::{CaptivePortalCanary, ConfigUpdate, FileWriteMode, IpAddress, PcapFile, PcapFileInfo, TunStreamInfo};
 use crate::api::events::{CaptureStopReason, Event, PvpnClientLocalServiceKind};
 
 const DNS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::from_octets([8, 8, 8, 8])), 53);
@@ -498,6 +498,7 @@ fn connect_after_host_fails_to_protect_socket() {
     let mut helper = prepare_connection_test_with(
         vec![udp_server_peer], client_private_key, true, true, None,
         Some(Box::new(move |_| failed_once.swap(true, Ordering::Relaxed))),
+        None,
         Default::default()
     );
 
@@ -660,7 +661,7 @@ fn connect_with_packet_capture() {
     let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
     let path = pcap_path("connect_with_capture");
     let mut helper = prepare_connection_test_with(
-        vec![udp_server_peer], client_private_key, true, true, Some(pcap_file_info(&path, None)), None, Default::default()
+        vec![udp_server_peer], client_private_key, true, true, Some(pcap_file_info(&path, None)), None, None, Default::default()
     );
 
     helper.expect_event_within(EVENT_TIMEOUT, |event| is_capture_started(event, &path));
@@ -842,6 +843,41 @@ fn local_services_connection_request_denied_correctly_forwarded_to_libpvpnclient
     assert!(matches!(
         local_services_script.next_from_native_side().unwrap(),
         LocalServiceFromNativeSide::ClientAuthorizationReply { service, client, allowed } if matches!(service, LocalServiceKind::SSOProxy) && client == DNS && !allowed
+        )
+    );
+}
+
+#[test_log::test]
+fn local_services_captive_portal_detected_portal_forwarded_to_protun() {
+    let local_services_script = DummyLocalServicesScript::default();
+    let client_private_key = [1; 32];
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut helper = prepare_connection_test_with_local_services_script(vec![udp_server_peer], client_private_key, true, true, local_services_script.clone());
+
+    local_services_script.enqueue_to_native_side(LocalServiceToNativeSide::CaptivePortalDetected("login.freehotspot.example".into()));
+    helper.accept_and_verify_udp_connection(&udp_server_socket);
+
+    helper.expect_event(|e| match e {
+        Event::CaptivePortalDetected { captive_portal_url } => captive_portal_url == "login.freehotspot.example",
+        _ => false
+    });
+}
+
+#[test_log::test]
+fn local_services_captive_portal_configuration_correctly_forwarded_to_libpvpnclient() {
+    let local_services_script = DummyLocalServicesScript::default();
+    let client_private_key = [1; 32];
+    let (udp_server_socket, udp_server_peer) = create_udp_peer(1);
+    let mut helper = prepare_connection_test_with(
+        vec![udp_server_peer], client_private_key, true, true, None, None,
+        Some(CaptivePortalCanary::Apple), local_services_script.clone()
+    );
+
+    helper.accept_and_verify_udp_connection(&udp_server_socket);
+
+    assert!(matches!(
+        local_services_script.next_from_native_side().unwrap(),
+        LocalServiceFromNativeSide::SetCaptivePortalCanary(CaptivePortalCanaryKind::Apple)
         )
     );
 }

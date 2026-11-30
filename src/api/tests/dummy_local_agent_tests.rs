@@ -38,6 +38,7 @@ fn connect_with_udp_for_local_agent(messages: HashMap<String, LocalAgentMessage>
         true,
         LocalAgentSettings::default(),
         messages,
+        None,
     );
 
     // WG handshake to bring the tunnel up.
@@ -325,6 +326,7 @@ fn local_agent_settings_requested_on_connect() {
             circumvention_routing: None,
         },
         HashMap::new(),
+        None,
     );
 
     // pvpnclient has the settings by the time the first handshake goes out.

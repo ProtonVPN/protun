@@ -31,7 +31,7 @@ use crate::api::tests::dummy_protocol::DummyLocalServicesScript;
 use crate::{
     api::{
         connection::{
-            Connection, InitialConnectionConfig, PeerInfo, IpAddress, StateChangedCallback, WgClientPrivateKey, WgPeerPublicKey
+            Connection, InitialConnectionConfig, PeerInfo, CaptivePortalCanary, IpAddress, StateChangedCallback, WgClientPrivateKey, WgPeerPublicKey
         },
         state::{ConnectionState, PeerConnectionWaitReason, VpnState},
         tests::dummy_protocol::{DummyProtocolPacket, DummyPvpnClient},
@@ -214,7 +214,7 @@ pub(crate) fn prepare_connection_test(
     network_available: bool,
     create_tun: bool,
 ) -> ConnectionTestHelper {
-    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None, Default::default())
+    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None, None, Default::default())
 }
 
 pub(crate) fn prepare_connection_test_with_local_services_script(
@@ -224,7 +224,7 @@ pub(crate) fn prepare_connection_test_with_local_services_script(
     create_tun: bool,
     local_services_script: DummyLocalServicesScript,
 ) -> ConnectionTestHelper {
-    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None, local_services_script)
+    prepare_connection_test_with(peers, private_key, network_available, create_tun, None, None, None, local_services_script)
 }
 
 /// Variant of [prepare_connection_test] with the optional parts of an app's
@@ -236,6 +236,7 @@ pub(crate) fn prepare_connection_test_with(
     create_tun: bool,
     pcap_file: Option<PcapFileInfo>,
     socket_protector: Option<Box<dyn SocketProtector>>,
+    captive_portal_canary: Option<CaptivePortalCanary>,
     local_services_script: DummyLocalServicesScript
 ) -> ConnectionTestHelper {
     let _ = env_logger::builder().is_test(true).try_init();
@@ -267,6 +268,7 @@ pub(crate) fn prepare_connection_test_with(
                 pcap_file,
                 sni_strategy: SniStrategy::Random,
                 coordination: None,
+                captive_portal_canary,
                 connection_mode: ConnectionMode::NoLocalAgent {
                     wg_private_key: Some(WgClientPrivateKey(private_key))
                 },
@@ -397,6 +399,7 @@ pub(crate) fn prepare_local_agent_connection_test(
     create_tun: bool,
     settings: LocalAgentSettings,
     all_messages: HashMap<String, LocalAgentMessage>,
+    captive_portal_canary: Option<CaptivePortalCanary>,
 ) -> LocalAgentTestHandles {
     let _ = env_logger::builder().is_test(true).try_init();
 
@@ -430,6 +433,7 @@ pub(crate) fn prepare_local_agent_connection_test(
                 pcap_file: None,
                 sni_strategy: SniStrategy::Random,
                 coordination: None,
+                captive_portal_canary,
                 connection_mode: ConnectionMode::LocalAgent {
                     user_agent: "protun-test".to_string(),
                     app_version: "android-vpn@0.0.0".to_string(),

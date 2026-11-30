@@ -80,6 +80,7 @@ fn unix_connect(
         pcap_file: None,
         connection_mode,
         sni_strategy,
+        captive_portal_canary: None,
         coordination: None,
     };
     let connection = Connection::unix_connect(
