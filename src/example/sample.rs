@@ -19,7 +19,7 @@ use crate::binary_blob_file::BinaryBlobFile;
 use log::info;
 use protun::api::cert_refresh::{CertificateManager, CertificateRefreshConfig, RefreshPolicy};
 use protun::api::coordination::{Coordination, Coordinator};
-use protun::api::connection::{CacheKey, Connection, ConnectionMode, IpAddress, PersistentCache};
+use protun::api::connection::{CacheKey, CaptivePortalCanary, Connection, ConnectionMode, IpAddress, PersistentCache};
 use protun::api::events::{ErrorEvent, Event};
 use protun::api::logger::{init_logger, ClientLogger, LogLevel};
 use std::net::SocketAddr;
@@ -210,6 +210,9 @@ fn main()  {
     }
     config.initial_connection_config.coordination =
         Some(Coordination { coordinator: Coordinator::file_based(COORDINATION_DIR.to_string()), user_id: USER_ID.to_string() });
+    // An Android phone should probably use Google's canary, but this example runs on desktops
+    // where Firefox is a good default.
+    config.initial_connection_config.captive_portal_canary = Some(CaptivePortalCanary::Firefox);
     let (state_channel_sender, state_channel_receiver) = std::sync::mpsc::channel();
     let (event_channel_sender, event_channel_receiver) = std::sync::mpsc::channel();
 
@@ -224,7 +227,9 @@ fn main()  {
     );
 
     thread::spawn(move || {
-        let mut has_set_socks_dns = false;
+        eprintln!("Setting DNS server for SOCKS...");
+        connection.local_service_set_out_of_tunnel_dns_server(IpAddress("8.8.8.8".parse().unwrap()), 53);
+
         while let Ok(event) = event_channel_receiver.recv() {
             match event {
                 Event::LocalAgentError { error: ErrorEvent::ForkSelectorNeeded } => {
@@ -247,13 +252,11 @@ fn main()  {
                     }
                 }
                 Event::LocalServiceAuthorizationRequested { service , peer_ip, peer_port } => {
-                    if !has_set_socks_dns {
-                        eprintln!("Setting DNS server for SOCKS...");
-                        connection.local_service_set_out_of_tunnel_dns_server(IpAddress("8.8.8.8".parse().unwrap()), 53);
-                        has_set_socks_dns = true;
-                    }
                     eprintln!("Accepting connection from {} to {service:?}.", SocketAddr::new(peer_ip.into(), peer_port));
                     connection.local_service_decide_connection_accepted(service, peer_ip, peer_port, true);
+                },
+                Event::CaptivePortalDetected { captive_portal_url } => {
+                    eprintln!("The connection is blocked by a captive portal at address '{captive_portal_url}'");
                 }
                 _ => {}
             }
