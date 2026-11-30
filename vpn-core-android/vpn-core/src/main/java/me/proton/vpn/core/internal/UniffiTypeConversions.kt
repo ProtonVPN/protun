@@ -25,6 +25,7 @@ import me.proton.vpn.core.api.ApiEndpoint
 import me.proton.vpn.core.api.CertificateRefreshConfig
 import me.proton.vpn.core.api.CertificateRefreshPolicy
 import me.proton.vpn.core.api.CertificateRefreshResult
+import me.proton.vpn.core.api.CaptivePortalCanary
 import me.proton.vpn.core.api.ConnectionMode
 import me.proton.vpn.core.api.ConnectionStats
 import me.proton.vpn.core.api.Cookie
@@ -278,6 +279,13 @@ fun LocalServiceKind.toUniFFI(): uniffi.protun.PvpnClientLocalServiceKind = when
     LocalServiceKind.OutOfTunnelProxy -> uniffi.protun.PvpnClientLocalServiceKind.OUT_OF_TUNNEL_PROXY
 }
 
+fun CaptivePortalCanary.toUniFFI(): uniffi.protun.CaptivePortalCanary = when (this) {
+    CaptivePortalCanary.Apple -> uniffi.protun.CaptivePortalCanary.APPLE
+    CaptivePortalCanary.Google -> uniffi.protun.CaptivePortalCanary.GOOGLE
+    CaptivePortalCanary.Firefox -> uniffi.protun.CaptivePortalCanary.FIREFOX
+    CaptivePortalCanary.Microsoft -> uniffi.protun.CaptivePortalCanary.MICROSOFT
+}
+
 fun Event.toCoreApi(): VpnConnectionEvent? = when (this) {
     is Event.ConnectionStats -> null // ConnectionStats are exposed in a dedicated flow, not as events
     is Event.LocalAgentStats -> null // LocalAgentStats are exposed in localAgentStats flow, not as events
@@ -286,6 +294,9 @@ fun Event.toCoreApi(): VpnConnectionEvent? = when (this) {
         // The IP comes as a literal address string from the native side (no DNS lookup is performed).
         peerIp = InetAddress.getByName(peerIp),
         peerPort = peerPort,
+    )
+    is Event.CaptivePortalDetected -> VpnConnectionEvent.CaptivePortalDetected(
+        captivePortalUrl = captivePortalUrl,
     )
     is Event.PacketCaptureStarted -> VpnConnectionEvent.PacketCaptureStarted(info.toCoreApi())
     is Event.PacketCaptureStopped -> VpnConnectionEvent.PacketCaptureStopped(reason.toCoreApi())

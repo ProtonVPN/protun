@@ -21,6 +21,7 @@ package me.proton.vpn.core.sample_app.data
 
 import kotlinx.serialization.Serializable
 import me.proton.vpn.core.api.ConnectionMode
+import me.proton.vpn.core.api.CaptivePortalCanary
 import me.proton.vpn.core.api.InitialConfig
 import me.proton.vpn.core.api.InterfaceConfig
 import me.proton.vpn.core.api.LocalAgentSettings
@@ -73,6 +74,7 @@ data class VpnConfig(
                 )
             ),
             sniStrategy = SniStrategy.Random,
+            captivePortalCanary = CaptivePortalCanary.Firefox,
             mode = if (localAgentMode) {
                 ConnectionMode.LocalAgent(
                     userId = sampleUserId(username),

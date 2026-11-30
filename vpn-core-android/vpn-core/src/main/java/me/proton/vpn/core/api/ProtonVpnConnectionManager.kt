@@ -131,6 +131,12 @@ data class InitialConfig(
      */
     val packetCaptureInfo: PacketCaptureInfo? = null,
 
+    /**
+     * Canary host used to probe for captive portals. `null` keeps the native default (no probing);
+     * when a captive portal is detected it is reported via [VpnConnectionEvent.CaptivePortalDetected].
+     */
+    val captivePortalCanary: CaptivePortalCanary? = null,
+
     val mode: ConnectionMode,
     val sniStrategy: SniStrategy,
 ): Parcelable

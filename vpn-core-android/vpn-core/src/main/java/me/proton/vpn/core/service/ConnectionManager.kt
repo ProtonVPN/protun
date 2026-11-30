@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import me.proton.vpn.core.api.CaptivePortalCanary
 import me.proton.vpn.core.api.ConnectionMode
 import me.proton.vpn.core.api.ForkSelectorInfo
 import me.proton.vpn.core.api.InitialConfig
@@ -171,6 +172,7 @@ internal class ConnectionManager(
                         pcapFile = config.packetCaptureInfo?.toUniFFI(),
                         connectionMode = config.mode.toUniFFI(),
                         sniStrategy = config.sniStrategy.toUniFFI(),
+                        captivePortalCanary = config.captivePortalCanary?.toUniFFI(),
                         // Only and all local agent connections have a user and need coordination.
                         coordination = newUserId?.let { Coordination(coordinator, it) },
                     ),

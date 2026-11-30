@@ -45,6 +45,13 @@ sealed interface VpnConnectionEvent : Parcelable {
         val peerIp: InetAddress,
         val peerPort: UShort,
     ) : VpnConnectionEvent
+
+    /**
+     * The VPN connection is blocked by a captive portal requiring user login. The portal's
+     * address is available via [captivePortalUrl]. Detection requires a canary host: configure
+     * it in [InitialConfig.captivePortalCanary] when connecting.
+     */
+    data class CaptivePortalDetected(val captivePortalUrl: String) : VpnConnectionEvent
 }
 
 /**
@@ -53,6 +60,17 @@ sealed interface VpnConnectionEvent : Parcelable {
 enum class LocalServiceKind {
     /** SOCKS proxy listening outside of the tunnel, providing access to the local network. */
     OutOfTunnelProxy
+}
+
+/**
+ * Canary host used by the native side to probe for captive portals. Selected in
+ * [InitialConfig.captivePortalCanary]; detections arrive via [VpnConnectionEvent.CaptivePortalDetected].
+ */
+enum class CaptivePortalCanary {
+    Apple,
+    Google,
+    Firefox,
+    Microsoft
 }
 
 @Parcelize

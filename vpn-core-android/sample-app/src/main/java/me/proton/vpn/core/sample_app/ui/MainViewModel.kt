@@ -112,6 +112,8 @@ class MainViewModel @Inject constructor(
                     )
                     events.emit(ShowMessage("Local service authorization: accepted connection from ${event.peerIp}:${event.peerPort}"))
                 }
+                is VpnConnectionEvent.CaptivePortalDetected ->
+                    events.emit(ShowMessage("The connection is blocked by a captive portal at address '${event.captivePortalUrl}'"))
                 is VpnConnectionEvent.PacketCaptureStarted ->
                     events.emit(ShowMessage("Packet capture started: ${event.info.file}"))
                 is VpnConnectionEvent.PacketCaptureStopped ->
