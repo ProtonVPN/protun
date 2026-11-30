@@ -47,6 +47,8 @@ pub enum Event {
     /// a 1 second timeout.  
     LocalServiceAuthorizationRequested { service: PvpnClientLocalServiceKind, peer_ip: IpAddress, peer_port: u16 },
 
+    CaptivePortalDetected { captive_portal_url: String },
+
     #[cfg(feature = "local-agent")]
     LocalAgentStats {
         bytes_received: Option<u64>,

@@ -44,6 +44,15 @@ pub struct IpAddress(pub IpAddr);
 #[derive(Clone, Debug, PartialEq)]
 pub struct WgPeerPublicKey(pub [u8; PEER_PUB_KEY_SIZE_BYTES]);
 
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Debug, Copy, Clone)]
+pub enum CaptivePortalCanary {
+    Apple,
+    Google,
+    Firefox,
+    Microsoft
+}
+
 /// Represents an active VPN connection.
 /// Platform-specific constructor (::*_connect) is defined in dedicated module
 /// (see e.g. [crate::api::connection_unix]). Helper constructor capturing common logic
@@ -253,6 +262,8 @@ pub struct InitialConnectionConfig {
     pub pcap_file: Option<PcapFileInfo>,
     pub connection_mode: ConnectionMode,
     pub sni_strategy: SniStrategy,
+    /// Canary host used to probe for captive portals. [None] keeps the libpvpnclient default.
+    pub captive_portal_canary: Option<CaptivePortalCanary>,
     /// Keeps a [ConnectionMode::LocalAgent] connection and certificate refreshes of the same user,
     /// possibly in another process, from using the API session together. Without it the
     /// connection doesn't take part in the coordination.

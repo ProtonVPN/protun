@@ -17,11 +17,11 @@
 
 use std::{io, net::IpAddr, str::FromStr};
 
-use pvpnclient::{stats::TunnelStats, vpn::{WireguardPrivateKey, WireguardPublicKey}};
+use pvpnclient::{CaptivePortalCanaryKind, stats::TunnelStats, vpn::{WireguardPrivateKey, WireguardPublicKey}};
 #[cfg(feature = "local-agent")]
 use pvpnclient::MuonCookies;
 
-use crate::api::connection::{CLIENT_PRIV_KEY_SIZE_BYTES, IpAddress, PEER_PUB_KEY_SIZE_BYTES, WgClientPrivateKey, WgPeerPublicKey, ConnectionMode, CacheKey, PersistentCache};
+use crate::api::connection::{CLIENT_PRIV_KEY_SIZE_BYTES, CacheKey, CaptivePortalCanary, ConnectionMode, IpAddress, PEER_PUB_KEY_SIZE_BYTES, PersistentCache, WgClientPrivateKey, WgPeerPublicKey};
 #[cfg(feature = "local-agent")]
 use crate::api::connection::{CertificateDuration, Cookie, Cookies};
 use crate::api::events::Event;
@@ -125,6 +125,16 @@ impl From<IpAddress> for IpAddr {
     }
 }
 
+impl From<CaptivePortalCanary> for CaptivePortalCanaryKind {
+    fn from(value: CaptivePortalCanary) -> Self {
+        match value {
+            CaptivePortalCanary::Apple => CaptivePortalCanaryKind::Apple,
+            CaptivePortalCanary::Google => CaptivePortalCanaryKind::Google,
+            CaptivePortalCanary::Firefox => CaptivePortalCanaryKind::Firefox,
+            CaptivePortalCanary::Microsoft => CaptivePortalCanaryKind::Microsoft,
+        }
+    }
+}
 
 impl Event {
     pub(crate) fn from_tunnel_stats(value: TunnelStats, mono_timestamp_ms: i64) -> Self {

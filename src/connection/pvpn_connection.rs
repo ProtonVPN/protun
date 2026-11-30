@@ -30,7 +30,7 @@ use crate::api::connection::TunStreamInfo;
 
 use crate::{
     api::{
-        connection::{InitialConnectionConfig, PeerInfo},
+        connection::{CaptivePortalCanary, InitialConnectionConfig, PeerInfo},
         state::{PeerConnectionInfo, Protocol},
     },
     connection::{pvpn_client::PvpnClient, streams::{PendingWrite, PollResult, PollWaker, StreamResult, Streams, WouldBlock}},
@@ -165,6 +165,7 @@ pub(crate) fn start_pvpn_connection(
                         ConnectionMode::LocalAgent { settings: local_agent_settings, .. } => Some(local_agent_settings),
                     },
                     deps.config.sni_strategy,
+                    deps.config.captive_portal_canary,
                 );
                 connection.run()
             },
@@ -215,6 +216,7 @@ impl PvpnConnection {
         #[cfg(feature = "local-agent")]
         local_agent_settings: Option<LocalAgentSettings>,
         sni_strategy: SniStrategy,
+        captive_portal_canary: Option<CaptivePortalCanary>,
     ) -> Self {
         #[cfg(feature = "local-agent")]
         let local_agent_handler = match local_agent_settings {
@@ -248,6 +250,11 @@ impl PvpnConnection {
         }
         for peer in &ret.peers {
             ret.client.peer_add(peer.as_peer());
+        }
+        if let Some(captive_portal_canary) = captive_portal_canary {
+            ret.client.push_local_service(LocalServiceFromNativeSide::SetCaptivePortalCanary(
+                captive_portal_canary.into(),
+            ));
         }
         if !ret.network_recovery_handler.is_network_available() {
             ret.client.notify_network_down();
@@ -355,7 +362,7 @@ impl PvpnConnection {
                 },
                 PvpnMessage::SetSocksDnsServer(dns_server_address, dns_server_port) => {
                     self.client.push_local_service(LocalServiceFromNativeSide::SetSocksDnsServer((dns_server_address, dns_server_port).into()))
-                }
+                },
                 #[cfg(feature = "local-agent")]
                 PvpnMessage::ProvideApiForkSelector(info) => {
                     self.client.push_local_agent(
@@ -452,10 +459,8 @@ impl PvpnConnection {
                         peer_port: client.port()
                     })
                 }
-                LocalServiceToNativeSide::CaptivePortalDetected(_) => {
-                    // FIXME: to be addressed in follow-up task
-                    None
-                }
+                LocalServiceToNativeSide::CaptivePortalDetected(url) => 
+                    Some(Event::CaptivePortalDetected { captive_portal_url: url })
             };
 
             if let Some(ev) = ev {
