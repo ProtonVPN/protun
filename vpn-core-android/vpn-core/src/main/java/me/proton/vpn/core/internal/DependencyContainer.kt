@@ -22,6 +22,7 @@ package me.proton.vpn.core.internal
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.annotation.VisibleForTesting
+import androidx.work.WorkManager
 import me.proton.vpn.core.api.CertificateRefreshConfig
 import me.proton.vpn.core.api.ForegroundServiceNotificationFactory
 import me.proton.vpn.core.api.Logger
@@ -150,7 +151,10 @@ internal object DependencyContainer {
                     // Checked before reading it: reading creates it, e.g. in a background job.
                     if (connectionManagerLazy.isInitialized()) connectionManager else null
                 },
-                scheduler = WorkManagerCertificateRefreshScheduler(appContext, wallClockMs),
+                scheduler = WorkManagerCertificateRefreshScheduler(
+                    config.workManager ?: { WorkManager.getInstance(appContext) },
+                    wallClockMs,
+                ),
                 logger = logger,
             )
         }

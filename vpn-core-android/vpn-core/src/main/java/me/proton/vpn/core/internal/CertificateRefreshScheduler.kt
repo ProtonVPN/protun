@@ -53,14 +53,14 @@ internal interface CertificateRefreshScheduler {
 }
 
 internal class WorkManagerCertificateRefreshScheduler(
-    private val context: Context,
+    private val workManager: () -> WorkManager,
     private val wallClockMs: WallClockMs,
 ) : CertificateRefreshScheduler {
 
     override fun schedule(userId: String, at: ULong?, fromRunningJob: Boolean) {
         if (at == null) {
             // The running job is about to end; cancelling it would only record it as cancelled.
-            if (!fromRunningJob) WorkManager.getInstance(context).cancelUniqueWork(uniqueWorkName(userId))
+            if (!fromRunningJob) workManager().cancelUniqueWork(uniqueWorkName(userId))
             return
         }
         // Replacing a running job cancels it: from the job itself, the next one is queued after it.
@@ -75,7 +75,7 @@ internal class WorkManagerCertificateRefreshScheduler(
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInputData(workDataOf(CertificateRefreshWorker.USER_ID_KEY to userId))
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(uniqueWorkName(userId), policy, request)
+        workManager().enqueueUniqueWork(uniqueWorkName(userId), policy, request)
     }
 
     private fun uniqueWorkName(userId: String) = "cert-refresh-$userId"

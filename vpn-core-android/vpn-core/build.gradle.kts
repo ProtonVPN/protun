@@ -114,7 +114,8 @@ dependencies {
     implementation(coreLibs.core.ktx)
     implementation(coreLibs.coroutines.core)
     implementation(coreLibs.coroutines.android)
-    implementation(coreLibs.androidx.work.runtime.ktx)
+    // WorkManager is in the API: CertificateRefreshConfig.workManager.
+    api(coreLibs.androidx.work.runtime.ktx)
     api(project(rustProviderModule))
 
     testImplementation(coreLibs.junit)

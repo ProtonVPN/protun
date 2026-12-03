@@ -19,6 +19,7 @@
 
 package me.proton.vpn.core.api
 
+import androidx.work.WorkManager
 import kotlinx.coroutines.channels.ReceiveChannel
 import java.util.Date
 
@@ -28,6 +29,8 @@ import java.util.Date
  *
  * @param refreshPolicy Whether background refreshes are to be scheduled, see
  *   [CertificateRefreshPolicy]. Always, by default.
+ * @param workManager The [WorkManager] background refreshes are scheduled with, for apps that initialize
+ *   or replace it themselves (e.g. a fake in tests). [WorkManager.getInstance] by default.
  */
 data class CertificateRefreshConfig(
     val userAgent: String,
@@ -36,6 +39,7 @@ data class CertificateRefreshConfig(
     /** How long the certificate should stay valid, null means "use default". */
     val certificateDurationMinutes: UInt? = null,
     val refreshPolicy: CertificateRefreshPolicy = CertificateRefreshPolicy { true },
+    val workManager: (() -> WorkManager)? = null,
 )
 
 /**
