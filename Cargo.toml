@@ -49,6 +49,9 @@ windows = { version = "0.60", features = [
 winreg = { version = "0.55", optional = true }
 wintun = { version = "0.5.1", optional = true }
 
+# FIXME: Temporarily pin on last version using ring
+proton-pfff-module = { registry = "proton", version = "=0.8.12" }
+
 [dependencies.muon]
 version = "3"
 registry = "proton"
