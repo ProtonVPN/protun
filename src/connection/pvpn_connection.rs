@@ -446,15 +446,21 @@ impl PvpnConnection {
         while let Some(msg) = self.client.pull_local_service() {
             let ev = match msg {
                 LocalServiceToNativeSide::ClientAuthorizationRequest { service, client } => {
-                    Event::LocalServiceAuthorizationRequested {
+                    Some(Event::LocalServiceAuthorizationRequested {
                         service: service.into(),
                         peer_ip: client.ip().into(),
                         peer_port: client.port()
-                    }
+                    })
+                }
+                LocalServiceToNativeSide::CaptivePortalDetected(_) => {
+                    // FIXME: to be addressed in follow-up task
+                    None
                 }
             };
 
-            self.emit_event(ev);
+            if let Some(ev) = ev {
+                self.emit_event(ev);
+            }
         }
 
         #[cfg(feature = "local-agent")]
