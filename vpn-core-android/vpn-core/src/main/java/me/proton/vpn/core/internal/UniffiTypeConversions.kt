@@ -174,6 +174,7 @@ fun uniffi.protun.AgentConnectionInfo.toCoreApi() = AgentConnectionInfo(
     serverExitV6 = serverExitV6,
     serverMTU = serverMtu?.toInt(),
     userIspIP = userIspIp,
+    userIspIpPort = userIspIpPort?.toInt(),
     userIspCountryCode = userIspCountryCode,
     userIspName = userIspName,
     userIspCoordinates = userIspCoordinates?.let {

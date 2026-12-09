@@ -206,6 +206,7 @@ data class AgentConnectionInfo(
     val serverExitV6: String?,
     val serverMTU: Int?,
     val userIspIP: String?,
+    val userIspIpPort: Int?,
     val userIspCountryCode: String?,
     val userIspName: String?,
     val userIspCoordinates: LocationCoordinates?,

@@ -353,7 +353,7 @@ fn connection_details_reported_by_local_agent() {
         ("exit_v4", LocalAgentValue::InfoExitIpv4(Some(exit_v4))),
         ("exit_v6", LocalAgentValue::InfoExitIpv6(Some(exit_v6))),
         ("mtu", LocalAgentValue::InfoTunnelMtu(Some(1380))),
-        ("isp_ip", LocalAgentValue::InfoRemoteReal(Some("203.0.113.7".to_string()))),
+        ("isp_ip", LocalAgentValue::InfoRemoteReal(Some("203.0.113.7:51820".to_string()))),
         ("isp_country", LocalAgentValue::InfoRemoteRealLocationCode(Some("CH".to_string()))),
         ("netshield", LocalAgentValue::SettingsNetshieldLevel(Some(pvpnclient::NetshieldLevel::MalwareFilter))),
         ("split_tcp", LocalAgentValue::SettingsSplitTcp(Some(true))),
@@ -387,7 +387,8 @@ fn connection_details_reported_by_local_agent() {
         server_exit_v4: Some(IpAddress(exit_v4.into())),
         server_exit_v6: Some(IpAddress(exit_v6.into())),
         server_mtu: Some(1380),
-        user_isp_ip: Some("203.0.113.7".to_string()),
+        user_isp_ip: Some(IpAddress(Ipv4Addr::new(203, 0, 113, 7).into())),
+        user_isp_ip_port: Some(51820),
         user_isp_country_code: Some("CH".to_string()),
         settings: LocalAgentSettings {
             split_tcp: Some(true),

@@ -52,7 +52,8 @@ pub struct AgentConnectionInfo {
     pub server_exit_v4: Option<IpAddress>,
     pub server_exit_v6: Option<IpAddress>,
     pub server_mtu: Option<u16>, // MTU as probed by the server
-    pub user_isp_ip: Option<String>,
+    pub user_isp_ip: Option<IpAddress>,
+    pub user_isp_ip_port: Option<u16>,
     pub user_isp_country_code: Option<String>,
     pub user_isp_name: Option<String>,
     pub user_isp_coordinates: Option<Coordinates>,

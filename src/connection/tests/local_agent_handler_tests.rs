@@ -247,6 +247,27 @@ fn peer_change_discards_stats_replies_of_the_previous_peer() {
     }]), "stats event mixes two servers: {events:?}");
 }
 
+#[test]
+fn remote_real_is_split_into_ip_and_port() {
+    let cases = [
+        ("1.1.1.1:333", Some("1.1.1.1"), Some(333)),
+        ("[2001:db8::1]:51820", Some("2001:db8::1"), Some(51820)),
+        ("1.1.1.1", Some("1.1.1.1"), None),
+        ("2001:db8::1", Some("2001:db8::1"), None),
+        ("garbage", None, None),
+    ];
+    for (address, expected_ip, expected_port) in cases {
+        let mut handler = LocalAgentHandler::new();
+        handler.handle_message(LocalAgentMessage::LocalAgentConnected);
+        handler.handle_message(LocalAgentMessage::Value(LocalAgentValue::InfoRemoteReal(Some(address.to_string()))));
+        let ConnectionState::Connected { agent_info: Some(info), .. } = handler.get_state(peer("1.2.3.4")) else {
+            panic!("not connected");
+        };
+        assert_eq!(info.user_isp_ip, expected_ip.map(|ip| IpAddress(IpAddr::from_str(ip).unwrap())), "{address}");
+        assert_eq!(info.user_isp_ip_port, expected_port, "{address}");
+    }
+}
+
 fn peer(ip: &str) -> PeerConnectionInfo {
     PeerConnectionInfo {
         peer_id: "p".to_string(),

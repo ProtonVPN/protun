@@ -15,6 +15,8 @@
 // You should have received a copy of the GNU General Public License
 // along with ProtonVPN.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
 use std::time::SystemTime;
 use muon::http;
 use crate::api::local_agent::{AgentConnectionInfo, Coordinates, Restriction, WaitJail, WaitJailReason};
@@ -184,8 +186,11 @@ impl LocalAgentHandler {
             LocalAgentValue::InfoRemote(_) => {
                 // Unused for now. This is the addres as seen by VPN sever, can be a relay
             }
-            LocalAgentValue::InfoRemoteReal(address) =>
-                self.agent_info.user_isp_ip = address,
+            LocalAgentValue::InfoRemoteReal(address) => {
+                let (ip, port) = address.as_deref().map(parse_remote_real).unwrap_or_default();
+                self.agent_info.user_isp_ip = ip;
+                self.agent_info.user_isp_ip_port = port;
+            }
             LocalAgentValue::InfoRemoteRealLocation(value) =>
                 self.agent_info.user_isp_coordinates = value.map(|v|
                     Coordinates { latitude: v.latitude, longitude: v.longitude }
@@ -377,6 +382,19 @@ impl LocalAgentHandler {
             }
         }
         None
+    }
+}
+
+/// The server reports the user's address as "ip:port" ("[ip]:port" for IPv6), bare IP is accepted
+/// as a fallback.
+fn parse_remote_real(address: &str) -> (Option<IpAddress>, Option<u16>) {
+    if let Ok(socket_addr) = SocketAddr::from_str(address) {
+        (Some(IpAddress(socket_addr.ip())), Some(socket_addr.port()))
+    } else if let Ok(ip) = IpAddr::from_str(address) {
+        (Some(IpAddress(ip)), None)
+    } else {
+        log::warn!("Unexpected InfoRemoteReal format: {address}");
+        (None, None)
     }
 }
 
