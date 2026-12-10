@@ -46,16 +46,23 @@ pub enum NetshieldLevel {
 
 /// Information available after successful connection to the local agent. None field values
 /// indicate that the server didn't provide the value at the moment.
+///
+/// [Debug] redacts the user's ISP address, name and coordinates, since the connection state is
+/// logged. It still shows whether they are set.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, derive_more::Debug, PartialEq, Default)]
 pub struct AgentConnectionInfo {
     pub server_exit_v4: Option<IpAddress>,
     pub server_exit_v6: Option<IpAddress>,
     pub server_mtu: Option<u16>, // MTU as probed by the server
+    #[debug("{:?}", user_isp_ip.map(|_| "<redacted>"))]
     pub user_isp_ip: Option<IpAddress>,
+    #[debug("{:?}", user_isp_ip_port.map(|_| "<redacted>"))]
     pub user_isp_ip_port: Option<u16>,
     pub user_isp_country_code: Option<String>,
+    #[debug("{:?}", user_isp_name.as_ref().map(|_| "<redacted>"))]
     pub user_isp_name: Option<String>,
+    #[debug("{:?}", user_isp_coordinates.as_ref().map(|_| "<redacted>"))]
     pub user_isp_coordinates: Option<Coordinates>,
     pub restrictions: Vec<Restriction>,
     pub groups: Vec<String>,
@@ -106,4 +113,56 @@ pub enum Restriction {
     Streaming { reason: String },
     Torrent { reason: String },
     Other { name: String, reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn debug_redacts_user_isp_details() {
+        let info = AgentConnectionInfo {
+            user_isp_ip: Some(IpAddress(Ipv4Addr::new(203, 0, 113, 7).into())),
+            user_isp_ip_port: Some(51820),
+            user_isp_country_code: Some("CH".to_string()),
+            user_isp_name: Some("Example ISP".to_string()),
+            user_isp_coordinates: Some(Coordinates {
+                latitude: 46.2044,
+                longitude: 6.1432,
+            }),
+            ..Default::default()
+        };
+
+        let output = format!("{info:?}");
+
+        for secret in ["203.0.113.7", "51820", "Example ISP", "46.2044", "6.1432"] {
+            assert!(!output.contains(secret), "{secret:?} leaked in {output}");
+        }
+        for field in [
+            "user_isp_ip",
+            "user_isp_ip_port",
+            "user_isp_name",
+            "user_isp_coordinates",
+        ] {
+            let redacted = format!("{field}: Some(\"<redacted>\")");
+            assert!(output.contains(&redacted), "{redacted:?} not in {output}");
+        }
+        assert!(output.contains("\"CH\""), "{output}");
+    }
+
+    #[test]
+    fn debug_shows_unset_user_isp_details() {
+        let output = format!("{:?}", AgentConnectionInfo::default());
+
+        for field in [
+            "user_isp_ip",
+            "user_isp_ip_port",
+            "user_isp_name",
+            "user_isp_coordinates",
+        ] {
+            let unset = format!("{field}: None");
+            assert!(output.contains(&unset), "{unset:?} not in {output}");
+        }
+    }
 }
