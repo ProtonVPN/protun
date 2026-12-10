@@ -1,6 +1,6 @@
 [package]
 name = "protun"
-version = "4.0.1"
+version = "5.0.0"
 edition = "2024"
 
 [lib]
